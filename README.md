@@ -33,9 +33,7 @@ look", and the loader does the rest.
 * **All three games:** Mario Party 1, 2 and 3.
 * **Your game stays as it is:** no game file is changed. Delete the mod and it's gone.
 
-![Miku, Teto, Green DK and Black Fur DK in a minigame](pictures/minigame.png)
-
-*Every player keeps their own model and name in the minigames, even in a Bowser suit.*
+**[See the gallery](#gallery)** · **[Try the mods](#try-it-for-yourself)** · **[Make a character](docs/MAKING-A-CHARACTER.md)**
 
 By itself the loader adds nobody: you need a character mod with it. Here are some of mine.
 
@@ -47,14 +45,92 @@ Each zip has everything you need, the loader included.
 |---|---|---|
 | **Green DK** | A new character with all of Donkey Kong's outfits | [GreenDK-1.1.0.zip](try-these-mods/GreenDK-1.1.0.zip) |
 | **Black Fur DK** | A new outfit for Donkey Kong | [BlackFurDK-2.2.0.zip](try-these-mods/BlackFurDK-2.2.0.zip) |
-| **Hatsune Miku** | A new character whose four outfits are the singers Miku, Teto, Neru and Luka | [HatsuneMiku-1.0.0.zip](try-these-mods/HatsuneMiku-1.0.0.zip) |
+| **Hatsune Miku** | A new character whose four outfits are the singers Miku, Teto, Neru and Luka | [HatsuneMiku-1.0.1.zip](try-these-mods/HatsuneMiku-1.0.1.zip) |
 
 On a mod's page, press the download button at the top right. Making your own mod and only want the loader?
 [CharacterLoader-1.0.0.zip](try-these-mods/CharacterLoader-1.0.0.zip)
 
-![Miku's outfit list: Miku, Teto, Neru and Luka](pictures/outfit-list.png)
+## Gallery
 
-*Miku's outfit list. Each singer has her own look, name and icons.*
+Everything here is from the real games, running with the loader and the mods above.
+
+### In motion
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="pictures/clip-face-lift.gif" alt="Four Mikus being pulled about in Face Lift"><br><sub><b>Face Lift</b>: yes, you can pull her face</sub></td>
+<td align="center" width="33%"><img src="pictures/clip-tanks.gif" alt="Tank battle in Shell Shocked"><br><sub><b>Shell Shocked</b>: everybody in their own tank</sub></td>
+<td align="center" width="33%"><img src="pictures/clip-tug-o-war.gif" alt="Miku in a Bowser suit in Tug o' War"><br><sub><b>Tug o' War</b>: Miku in the Bowser suit, against Teto, Neru and Green DK</sub></td>
+</tr>
+</table>
+
+### Face Lift
+
+The minigame has a big model of the face of its own, so each character needed a new one.
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="pictures/face-miku.png" alt="Miku in Face Lift"><br><sub>Miku</sub></td>
+<td align="center" width="33%"><img src="pictures/face-teto.png" alt="Teto in Face Lift"><br><sub>Teto</sub></td>
+<td align="center" width="33%"><img src="pictures/face-green-dk.png" alt="Green DK in Face Lift"><br><sub>Green DK</sub></td>
+</tr>
+</table>
+
+### Portraits and icons
+
+Drawn to sit beside the original cast: few pixels, a dark outline and the open ring.
+
+![The portraits of Miku, Teto, Neru and Luka](pictures/portraits.png)
+
+The small pictures change too: the players' panels on the boards, the RESULTS list, the targets in Archer-ival, the signs in Day at the Races and more.
+
+<table>
+<tr>
+<td align="center" width="50%"><img src="pictures/outfit-list.png" alt="Miku's outfit list"><br><sub><b>Outfit list</b>: four singers in one character</sub></td>
+<td align="center" width="50%"><img src="pictures/board-start.png" alt="A turn starting on a board"><br><sub><b>On the board</b>: own icons, own START sign</sub></td>
+</tr>
+<tr>
+<td align="center" width="50%"><img src="pictures/archer-ival.png" alt="Archer-ival"><br><sub><b>Archer-ival</b>: their own targets</sub></td>
+<td align="center" width="50%"><img src="pictures/day-at-the-races.png" alt="Day at the Races"><br><sub><b>Day at the Races</b>: who bet on whom</sub></td>
+</tr>
+</table>
+
+### All three games
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="pictures/mp1-board.png" alt="A party in Mario Party 1"><br><sub><b>Mario Party 1</b>: Luigi's Engine Room</sub></td>
+<td align="center" width="33%"><img src="pictures/mp2-board.png" alt="A party in Mario Party 2"><br><sub><b>Mario Party 2</b>: Space Land</sub></td>
+<td align="center" width="33%"><img src="pictures/party.png" alt="A party in Mario Party 3"><br><sub><b>Mario Party 3</b>: Chilly Waters</sub></td>
+</tr>
+</table>
+
+### Chance Time
+
+Its blocks have a drawn emblem for everybody, so I made one for each new character.
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="pictures/chance-time-2.png" alt="Chance Time in Mario Party 2"><br><sub><b>Mario Party 2</b>: Teto, Miku and Neru on the blocks</sub></td>
+<td align="center" width="33%"><img src="pictures/chance-time-title.png" alt="Chance Time begins"><br><sub>Green DK gets to hit the blocks</sub></td>
+<td align="center" width="33%"><img src="pictures/chance-time-1.png" alt="Chance Time in Mario Party 1"><br><sub><b>Mario Party 1</b>: the same with faces</sub></td>
+</tr>
+</table>
+
+### More minigames
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="pictures/tanks.png" alt="Shell Shocked"><br><sub>Shell Shocked</sub></td>
+<td align="center" width="33%"><img src="pictures/tug-o-war.png" alt="Miku wins"><br><sub>Their own names when they win</sub></td>
+<td align="center" width="33%"><img src="pictures/bobsled.png" alt="Bobsled Run"><br><sub>Bobsled Run</sub></td>
+</tr>
+<tr>
+<td align="center" width="33%"><img src="pictures/minigame.png" alt="Miku in a Bowser suit"><br><sub>Bowser suits, with the right head</sub></td>
+<td align="center" width="33%"><img src="pictures/crane-game.png" alt="Crane Game"><br><sub>Crane Game</sub></td>
+<td align="center" width="33%"><img src="pictures/picture-imperfect.png" alt="Picture Imperfect"><br><sub>Picture Imperfect</sub></td>
+</tr>
+</table>
 
 ## Install
 
