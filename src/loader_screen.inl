@@ -35,7 +35,7 @@ static void party_chosen(int k) {
 }
 static void mg_chosen(int k) { mg_was(as_kong(&mg_costumes[*AT(int, 0x23F6B00) & 3], k)); }
 
-static int faces_due; // a bit for each kind whose faces are still to be made
+static unsigned faces_due; // a bit for each kind whose faces are still to be made
 static void faces_made(void);
 static void face_of(int look, char* to) { sprintf(to, "?/mpu_face_%02x", look); } // the menus' picture of a look (the game's own have one letter)
 static uint8_t* room_for(const void* f); // a jump to f in the page that stays, for what the screen keeps
@@ -49,7 +49,7 @@ static void build_chooser(void* ctx, Chooser* c, void* parent, void (*chosen)(in
     chosen = (void (*)(int))(mg ? mg_jump : party_jump);
     build_chooser_was(ctx, c, parent, chosen, left);
     memset(more[mg], 0, sizeof more[mg]);
-    if (!(mods & ~1)) return;
+    if (!(mods & ~1u)) return;
     void *row = PARENT(c->button[4]), *first = PARENT(c->button[0]);
     if (row == NULL || row == first || row != PARENT(c->button[7]) || first != PARENT(c->button[3]) || PARENT(row) != PARENT(first)) {
         fprintf(stderr, LOG "the character screen isn't as expected: no place for more characters\n");
@@ -93,7 +93,7 @@ static void show_chooser(void* ctx, Chooser* c, int player, volatile LONG* chars
     const int mg = chars == mg_players, room = chars == AT(volatile LONG, 0x23F6A40);
     const volatile LONG* outfits = mg ? mg_costumes : room ? AT(volatile LONG, 0x23F6A70) : party_costumes;
     for (int kind = 1; kind < KINDS + BASES; kind++) { // (the new ones, and from KINDS on those they are layered on)
-        const int is = kind < KINDS ? kind : 0, chr = kind < KINDS ? kinds[kind].chr : kBases[kind - KINDS];
+        const int is = kind < KINDS ? kind : 0, chr = kind < KINDS ? kinds[kind].chr : kind - KINDS;
         if (is && (more[mg][is].button == NULL || more[mg][is].page != c->page)) continue;
         char text[64] = "";
         int first = 3, n = 0;
@@ -117,7 +117,7 @@ static void show_chooser(void* ctx, Chooser* c, int player, volatile LONG* chars
 static void (*set_src_was)(void*, const View*);
 static void set_src(void* image, const View* src) {
     if (faces_due) faces_made();
-    if ((mods & ~1) && src->n == 12 && memcmp(src->at, "?/mpu_face_", 11) == 0 && base_of(src->at[11] - '0') >= 0 && src->at[11] < '8') {
+    if ((mods & ~1u) && src->n == 12 && memcmp(src->at, "?/mpu_face_", 11) == 0 && src->at[11] >= '0' && src->at[11] < '8') {
         const int chr = src->at[11] - '0';
         for (int p = 0; p < 4; p++) {
             const int outfit = image == AT(void*, 0x23F6240)[p] || (p == 0 && image == *AT(void*, 0x23F5B78)) ? party_costumes[p]
@@ -135,9 +135,9 @@ static struct { char* rgba; size_t n; uint32_t w, h; } faces[BASES];
 static void (*queue_image_was)(const String*, const Bytes*, uint32_t, uint32_t);
 static void faces_made(void) {
     for (int kind = 1; kind < KINDS; kind++) {
-        const int b = base_of(kinds[kind].chr);
+        const int b = kinds[kind].chr;
         if (!(faces_due >> kind & 1) || !kind_on(kind) || faces[b].rgba == NULL) continue;
-        faces_due &= ~(1 << kind);
+        faces_due &= ~(1u << kind);
         for (int k = 0; k < (kinds[kind].flags & EACH_A_LOOK ? kinds[kind].outfits : 1); k++) {
             Bytes copy = { malloc(faces[b].n) };
             if (copy.begin == NULL) return;
@@ -155,7 +155,7 @@ static void queue_image(const String* name, const Bytes* pixels, uint32_t w, uin
     queue_image_was(name, pixels, w, h);
     const char* called = name->room >= 16 ? name->text.out : name->text.in;
     if (name->n != 12 || memcmp(called, "?/mpu_face_", 11) != 0) return;
-    const int b = called[11] < '8' ? base_of(called[11] - '0') : -1;
+    const int b = called[11] >= '0' && called[11] < '8' ? called[11] - '0' : -1;
     const size_t n = pixels->end - pixels->begin;
     if (b < 0) return;
     char* copy = malloc(n);
@@ -163,6 +163,6 @@ static void queue_image(const String* name, const Bytes* pixels, uint32_t w, uin
     memcpy(copy, pixels->begin, n);
     free(faces[b].rgba);
     faces[b].rgba = copy; faces[b].n = n; faces[b].w = w; faces[b].h = h;
-    for (int kind = 1; kind < KINDS; kind++) if (kind_on(kind) && kinds[kind].chr == kBases[b]) faces_due |= 1 << kind;
+    for (int kind = 1; kind < KINDS; kind++) if (kind_on(kind) && kinds[kind].chr == b) faces_due |= 1u << kind;
     faces_made();
 }
