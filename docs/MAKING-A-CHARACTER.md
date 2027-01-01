@@ -29,7 +29,7 @@ The character screen was tried with eleven new ones beside the game's eight.
 
 ## What a character mod needs
 
-1. **In its `.toml`:** `dependencies = [ "mpu_character_loader:1.1.1" ]`. The game then switches the loader on with the mod, or says that it is missing.
+1. **In its `.toml`:** `dependencies = [ "mpu_character_loader:1.1.2" ]`. The game then switches the loader on with the mod, or says that it is missing.
 2. **In its DLL:** `src/loader.h`, a `Character`, and these two:
 
        static void face(uint8_t* rgba, int w, int h, int outfit) { /* Peach's portrait comes in; paint yours over it */ }
@@ -61,7 +61,7 @@ The character screen was tried with eleven new ones beside the game's eight.
 | `first_look(chr)` | the first new one in the party: MP2's Face Lift, one face for everybody |
 | `outfit_at(chr, controller)`, `look_now(chr)`, `winner_look(...)` | names in messages and for the winner |
 | `stand_in(place)`, `place_at(controller)` | MP3's RESULTS sheet |
-| `look_named(chr, place)` | in a message with two names ("X's coins go to Y"): the look of the first (0) or the second (1), or -1 |
+| `look_named(chr, place)` | in a message with two names ("X's coins go to Y"): the look of the first (0) or the second (1), or -1. In MP1's and MP2's Chance Time it reads giver and receiver from the game. Since 1.1.2 also 2 and 3: who is first and last on MP1's final RESULTS |
 | `speaks(rdram, &kMe, recording)` | as one of the base character's voices starts: the outfit of the player who speaks, or -1. Ask once for each voice |
 | `kind_of(&kMe)` | your number now |
 | `sounds_at(&kMe)` | for a voice: the start of 4 MB of ROM addresses that are yours alone |

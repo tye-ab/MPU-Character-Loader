@@ -44,14 +44,14 @@ Each zip has everything you need, the loader included.
 
 | Mod | What you get | Download |
 |---|---|---|
-| **Hatsune Miku** | A new character whose four outfits are the singers Miku, Teto, Neru and Luka, each with a voice of her own | [HatsuneMiku-1.1.0.zip](try-these-mods/HatsuneMiku-1.1.0.zip) |
-| **Tundra** | A new character: a frosty Donkey Kong with a toque, goggles and a puffer vest | [Tundra-1.0.1.zip](try-these-mods/Tundra-1.0.1.zip) |
-| **Jesus** | A new character with a voice and four costumes: Classic Robe, Shepherd, Carpenter and Risen King | [Jesus-1.1.2.zip](try-these-mods/Jesus-1.1.2.zip) |
-| **Trump** | A new character, a good-natured parody, with a voice and four costumes: Classic Suit, Golfer, Builder and Black Tie | [Trump-1.0.1.zip](try-these-mods/Trump-1.0.1.zip) |
+| **Hatsune Miku** | A new character whose four outfits are the singers Miku, Teto, Neru and Luka, each with a voice of her own | [HatsuneMiku-1.1.1.zip](try-these-mods/HatsuneMiku-1.1.1.zip) |
+| **Tundra** | A new character: a frosty Donkey Kong with a toque, goggles and a puffer vest | [Tundra-1.0.2.zip](try-these-mods/Tundra-1.0.2.zip) |
+| **Jesus** | A new character with a voice and four costumes: Classic Robe, Shepherd, Carpenter and Risen King | [Jesus-1.1.3.zip](try-these-mods/Jesus-1.1.3.zip) |
+| **Trump** | A new character, a good-natured parody, with a voice and four costumes: Classic Suit, Golfer, Builder and Black Tie | [Trump-1.0.2.zip](try-these-mods/Trump-1.0.2.zip) |
 | **Black Fur DK** | A new outfit for Donkey Kong | [BlackFurDK-2.2.0.zip](try-these-mods/BlackFurDK-2.2.0.zip) |
 
 On a mod's page, press the download button at the top right. Making your own mod and only want the loader?
-[CharacterLoader-1.1.1.zip](try-these-mods/CharacterLoader-1.1.1.zip)
+[CharacterLoader-1.1.2.zip](try-these-mods/CharacterLoader-1.1.2.zip)
 
 ## Gallery
 

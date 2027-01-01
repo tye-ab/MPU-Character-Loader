@@ -130,6 +130,14 @@ static void set_src(void* image, const View* src) {
     set_src_was(image, src);
 }
 
+static void face_again(void) { // (Free Play changes the face only for another character, not for another outfit)
+    char face[] = "?/mpu_face_0"; const int p = leaving;
+    leaving = -1;
+    face[11] = (char)('0' + (mg_players[p] & 7));
+    const View src = { face, 12 };
+    if (AT(void*, 0x23F57E0)[p]) set_src(AT(void*, 0x23F57E0)[p], &src);
+}
+
 // The menus' pictures of the game's own are kept as they are made, and each character makes theirs of them.
 static struct { char* rgba; size_t n; uint32_t w, h; } faces[BASES];
 static void (*queue_image_was)(const String*, const Bytes*, uint32_t, uint32_t);

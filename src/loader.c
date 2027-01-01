@@ -64,7 +64,12 @@ static int dressed(int chr) { return ((uint8_t (*)(int))(exe + 0x1DBAB0))(chr) &
 
 // The game's own functions of these names (ultimate_ui.cpp), with a seventh.
 static int worn(int chr, int c) { return dressed(chr) ? fits(chr, c) : 0; }
-static const char* costume_name(int chr, int c) { return dressed(chr) ? names[fits(chr, c)] : "-"; }
+static void face_again(void); // (loader_screen.inl)
+static int leaving = -1; // who comes back from Free Play's outfit list: their face is changed as the name is asked for
+static const char* costume_name(int chr, int c) {
+    if (leaving >= 0) face_again();
+    return dressed(chr) ? names[fits(chr, c)] : "-";
+}
 // The outfit nearest `want` that is free, of the same one of the Kongs.
 static int choosing, listing; // a character is being chosen; an outfit list is being made
 static int nearest(int chr, int want, int now, int (*is_free)(int p, int chr, int c), int p) {
@@ -124,14 +129,19 @@ static void free_play(int p) {
     mg_whose = kind ? p & 3 : -1; mg_kind = kind;
     if (kind) mg_costumes[p & 3] &= 7;
     for (int k = 0; k < 3; k++) if (*AT(uint8_t, kFreePlay[k]) != n) put(kFreePlay[k], &n, 1);
+    const char* had[8]; // (the list's names are the first of them all: for the while it is made, his)
+    memcpy((void*)had, names, sizeof had);
+    if (kind) for (int k = 0; k < n; k++) names[k] = names[8 * kind + k];
     free_play_was(p);
+    memcpy((void*)names, had, sizeof had);
 }
 
 static void (*leave_list_was)(void);
 static void leave_list(void) {
     if (mg_whose >= 0) mg_costumes[mg_whose] = 8 * mg_kind + mg_costumes[mg_whose] % outfits_of(mg_kind);
-    mg_whose = -1;
+    leaving = mg_whose; mg_whose = -1;
     leave_list_was();
+    leaving = -1;
 }
 
 // What the player a model is read for wears (mpu_whose.cpp); `read`: it is, and counts. Mario Party's own loader only asks,
@@ -140,8 +150,26 @@ static void leave_list(void) {
 static int just_read[BASES], logs = -1;
 #define looked_up(chr) (AT(int, 0x23F77EC)[chr]) // the player with that character looked up last
 #define looked_since(chr) (AT(uint32_t, 0x23F75E8)[chr]) // ... and all of them since a model was read for one of them, a bit each
+static int place_at(int pad);
 static int program(int scene);
+static int winners_pose(int chr, int scene);
+static int chance_code(void);
+static int as_they_sit(int chr, int scene, int read);
 static void looked(uint8_t* rdram, uint32_t player); // (below)
+static void (*numbered_name_was)(uint8_t*, Registers*);
+static void numbered_name(uint8_t* rdram, Registers* ctx);
+// The picture of a sprite, in MP1's and MP2's minigames. MP2's Time Bomb gives a number that was left over in memory for an empty line of letters. The
+// game leaves out those from 0x400 on, but a smaller one without a picture crashed it (0x122 once, in a duel on Horror Land): those are left out as well.
+static void (*sprite_picture_was)(uint8_t*, Registers*);
+static void sprite_picture(uint8_t* rdram, Registers* ctx) {
+    const uint64_t n = ctx->r[6];
+    if (n < 0x400 && *(const uint32_t*)(rdram + 0xC9530 + 4 * n) == 0) return;
+    sprite_picture_was(rdram, ctx);
+}
+static uint32_t (*space_picture_was)(uint8_t*, int, uint32_t);
+static uint32_t space_picture(uint8_t* rdram, int type, uint32_t file); // (own_spaces()'s)
+static int spaces_due;
+static void own_spaces(uint8_t* rdram);
 static void (*looked_was)(uint8_t*, uint32_t);
 static int (*worn_by_was)(int, uint32_t, int, int);
 static int worn_by(int chr, uint32_t file, int scene, int read) {
@@ -151,8 +179,13 @@ static int worn_by(int chr, uint32_t file, int scene, int read) {
     if (file == 0) return c;
     if (!read && c == BLACK_FUR) c = worn_by_was(chr, file, scene, 1);
     // MP2's Chance Time on a board: Ultimate counts who has had fewer models there, but each one is loaded right after its player was looked up.
+    // (Only there: as a board begins the first player is looked up before each of the four, and Bowser Land had four of his.)
     const int up = looked_up(base);
-    if (file >> 24 == 1 && program(scene) == 0x48 && up >= 0 && up < 4 && party_chr[up] == base) c = party_outfit[up];
+    if (file >> 24 == 1 && program(scene) == 0x48 && chance_code() && up >= 0 && up < 4 && party_chr[up] == base) c = party_outfit[up];
+    const int of = winners_pose(base, scene);
+    if (of >= 0) c = party_outfit[of];
+    const int sits = as_they_sit(base, scene, read);
+    if (sits >= 0) c = party_outfit[sits];
     set_last(base, c);
     just_read[base] = 1;
     if (logs < 0) logs = getenv("MOD_LOG") != NULL; // (tests)
@@ -200,6 +233,9 @@ static const Detour kDetours[] = {
     { 0x1B4E20, 5, { 0x55, 0x41, 0x57, 0x41, 0x56 }, (void*)build_chooser, (void**)&build_chooser_was },
     { 0x1D0AC0, 5, { 0x55, 0x41, 0x57, 0x41, 0x56 }, (void*)show_chooser, (void**)&show_chooser_was },
     { 0x11530B0, 5, { 0x55, 0x41, 0x57, 0x41, 0x56 }, (void*)set_src, (void**)&set_src_was },
+    { 0x353030, 6, { 0x41, 0x57, 0x41, 0x56, 0x41, 0x55 }, (void*)numbered_name, (void**)&numbered_name_was },
+    { 0x3C38A0, 7, { 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20 }, (void*)sprite_picture, (void**)&sprite_picture_was },
+    { 0x92250, 6, { 0x56, 0x57, 0x48, 0x83, 0xEC, 0x28 }, (void*)space_picture, (void**)&space_picture_was },
     { 0x11AB3D0, 7, { 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xC0 }, (void*)queue_image, (void**)&queue_image_was },
 };
 static const uint32_t kTables[] = { 0x1CEE67, 0x1DFCE7 }; // lea of the names
@@ -345,10 +381,12 @@ static const uint32_t kArchers[BASES][2] = { { 9214, 6630 }, { 7460, 5882 }, { 6
 static struct { uint32_t model; int had[4]; } seen[64]; // how often each player has had each model in this scene
 static int bodies[BASES];                                // of each base character, the players' own models read in this scene
 static int up_was[BASES] = { -1, -1, -1, -1, -1, -1, -1, -1 }; // who was looked up last when one was opened before, in this scene
+static int poses[BASES]; // (winners_pose()'s)
+static int sat[BASES]; // (as_they_sit()'s)
 static int seens, seen_in = -1, models[4];              // how many of them, which scene, and each player's models in all
 // Which program that is: MP3's scene, or in MP1 and MP2 (all scene 0x48) 0x100 or 0x200 and the number of the one running. (Their page of rules is another one than the minigame.)
 static int program(int scene) { return scene == 0x48 && *AT(uint8_t, 0x23EFFA1) ? (*AT(int, 0x22D7300) + 1) << 8 | *AT(uint8_t, 0x23EFFA4) : scene; }
-static void scene_anew(int scene) { seens = 0; seen_in = scene; memset(models, 0, sizeof models); memset(bodies, 0, sizeof bodies); memset(up_was, -1, sizeof up_was); }
+static void scene_anew(int scene) { seens = 0; seen_in = scene; memset(models, 0, sizeof models); memset(bodies, 0, sizeof bodies); memset(up_was, -1, sizeof up_was); memset(poses, 0, sizeof poses); memset(sat, 0, sizeof sat); }
 enum { DUELS = 49, LAST_ALONE = 71 };
 // Where round_the_party()'s count would take the wrong one of two with one character. By program(), found by playing every minigame with four different
 // characters and playing the count over what came. One model file opened twice for a player before the next one's:
@@ -364,6 +402,7 @@ static int party_pad(int p) { static const uint32_t k[4] = { 0x23F7590, 0x22E47C
 // The party's places in the order the game has its players in: by whose turn it is once a board has drawn that, while the party stays as it sat down.
 // (GwPlayer, 0x38 bytes each: the controller, at 2, says who it is.) A game that opens everybody's models in a row goes by this order.
 static uint8_t* ram; // the N64's memory (cl_frame's)
+static uint32_t own_names; // .. and room there for the four players' names, 24 letters each
 static void turn_order(int* to) {
     int taken = 0, n = 0;
     for (int i = 0; ram && i < 4; i++) {
@@ -378,9 +417,9 @@ static int round_the_party(uint32_t model, int scene, int base) {
     const int chr = base, up = looked_up(chr);
     int of[4], n = 0, best = -1, i = 0;
     int turns[4]; turn_order(turns);
+    if (program(scene) != seen_in) scene_anew(program(scene));
     for (int k = 0; k < 4; k++) if (party_chr[turns[k]] == chr) of[n++] = turns[k];
     if (n < 2) return worn_alone(chr);
-    if (program(scene) != seen_in) scene_anew(program(scene));
     if (((scene == 0x48 && model == kTargets[base]) || seen_in == 0x11D /* MP1's 30th */ || seen_in == 0x16F || seen_in == 0x219 /* Bobsled Run */ || seen_in == 0x25F || seen_in == 0x260 /* pages of rules */) && up >= 0 && up < 4 && party_chr[up] == chr) return party_outfit[up]; // (each looked up right before)
     if (scene == 0x48 && kArchers[base][0] && (model == kArchers[base][0] || model == kArchers[base][1])) return last_of(base); // (right after the body they belong to)
     if (!(model & 0x80000000) && after_body(seen_in) && bodies[base] > 0) return last_of(base);
@@ -433,6 +472,28 @@ static void counts_for(int outfit, int chr) {
     if (best >= 0) models[best]++;
 }
 static int opened_chr = -1, opened_outfit; // (loader_voices.inl's)
+static int place_at(int pad);
+// MP1's results on a board: who comes n-th (0 to 3), as one of the party, by its order of the four (halves, each a player). -1: there is none.
+static int ranked(int n) {
+    const uint32_t base = *AT(uint32_t, 0x23EFFE0); const int g = *AT(int, 0x22D7300);
+    if (!ram || base < 0x80800000 || base >= 0xA0000000 || g != 0) return -1;
+    int who[4], seen = 0;
+    for (int k = 0; k < 4; k++) {
+        const uint32_t at = (base + 0xED154 + 2 * k) & 0x1FFFFFFF;
+        who[k] = ram[at ^ 3] << 8 | ram[(at + 1) ^ 3];
+        if (who[k] > 3) return -1;
+        seen |= 1 << who[k];
+    }
+    return seen == 15 ? place_at(ram[(0xD1108 + who[n] * 0x38 + 2) ^ 3]) : -1;
+}
+// Its second's and third's faces are read one after the other (020A/183 to 188, a file a character; the first's and the last's move: look_named()).
+static int ranked_between(int base) { // the outfit, or -1
+    static int again; int p = ranked(1), q = ranked(2);
+    if (p < 0 || q < 0) return -1;
+    if (party_chr[p] == base && party_chr[q] == base) { again ^= 1; return party_outfit[again ? p : q]; }
+    again = 0;
+    return party_chr[p] == base ? party_outfit[p] : party_chr[q] == base ? party_outfit[q] : -1;
+}
 static int asked_of(int kind, uint32_t model, int scene, int known) {
     static struct { unsigned asked; int answer; uint32_t about; } all[BASES]; // (each base character's models are asked about by its own mods)
     if (kind < 0 || kind >= KINDS) return 0;
@@ -448,7 +509,8 @@ static int asked_of(int kind, uint32_t model, int scene, int known) {
     about = model;
     if (asked == 0) {
         if (program(scene) != seen_in) scene_anew(program(scene));
-        answer = known && just_read[base] ? last_of(base) : round_the_party(model, scene, base);
+        const int between = model >= 0x820A0183 && model <= 0x820A0188 ? ranked_between(base) : -1;
+        answer = between >= 0 ? between : known && just_read[base] ? last_of(base) : round_the_party(model, scene, base);
         up_was[base] = looked_up(base);
         if (logs < 0) logs = getenv("MOD_LOG") != NULL; // (tests)
         if (logs) { int t[4]; turn_order(t); fprintf(stderr, LOG "scene %X opens %u%s: outfit %d (looked up: %d; turns %d%d%d%d) for %d\n", program(scene), model, known ? just_read[base] ? "" : " (again)" : " (other)", answer, looked_up(base), t[0], t[1], t[2], t[3], base); }
@@ -486,15 +548,19 @@ static void looked(uint8_t* rdram, uint32_t player) {
 }
 // Chance Time in MP1's or MP2's look says whose coins go to whom. Who was looked up last doesn't tell: others are in between. Their own program knows:
 // the players of the two blocks and the middle block, whose prizes with these bits go from the second to the first. (It is there: a line of its code is.)
-static int chance_time(int place) {
-    static const struct { uint32_t code, line, players, back; } k[2] = { { 0x800F9B8C, 0x8042175C, 0x801012E0, 1 << 1 | 1 << 3 | 1 << 6 | 1 << 8 }, { 0x80106118, 0x80420850, 0x80110180, 1 << 1 | 1 << 3 | 1 << 5 | 1 << 7 } };
+static const struct { uint32_t code, line, players, back; } kChance[2] = { { 0x800F9B8C, 0x8042175C, 0x801012E0, 1 << 1 | 1 << 3 | 1 << 6 | 1 << 8 }, { 0x80106118, 0x80420850, 0x80110180, 1 << 1 | 1 << 3 | 1 << 5 | 1 << 7 } };
+#define THEIRS(a) ram[((base + ((a) & 0x7FFFFF)) & 0x1FFFFFFF) ^ 3]
+static int chance_code(void) { // whether its code is what is loaded
     const uint32_t base = *AT(uint32_t, 0x23EFFE0); const int g = *AT(int, 0x22D7300);
-    if (!ram || base < 0x80800000 || base >= 0xA0000000 || g < 0 || g > 1) return -1;
-    #define THEIRS(a) ram[((base + ((a) & 0x7FFFFF)) & 0x1FFFFFFF) ^ 3]
+    if (!ram || base < 0x80800000 || base >= 0xA0000000 || g < 0 || g > 1) return 0;
     uint32_t line = 0;
-    for (int b = 0; b < 4; b++) line = line << 8 | THEIRS(k[g].code + b);
-    if (line != k[g].line) return -1;
-    const int prize = THEIRS(k[g].players + 2), player = THEIRS(k[g].players + (place ^ (prize < 13 && k[g].back >> prize & 1)));
+    for (int b = 0; b < 4; b++) line = line << 8 | THEIRS(kChance[g].code + b);
+    return line == kChance[g].line;
+}
+static int chance_time(int place) {
+    if (!chance_code()) return -1;
+    const uint32_t base = *AT(uint32_t, 0x23EFFE0); const int g = *AT(int, 0x22D7300);
+    const int prize = THEIRS(kChance[g].players + 2), player = THEIRS(kChance[g].players + (place ^ (prize < 13 && kChance[g].back >> prize & 1)));
     #undef THEIRS
     if (player > 3) return -1;
     const int pad = ram[(0xD1108 + player * 0x38 + 2) ^ 3];
@@ -502,7 +568,7 @@ static int chance_time(int place) {
     return -1;
 }
 static int look_named(int chr, int place) {
-    int p = chance_time(place);
+    int p = place > 1 ? ranked(place == 2 ? 0 : 3) : chance_time(place);
     if (p < 0 && place == 0) p = asked_last[0];
     if (p < 0 || party_chr[p] != chr) return -1;
     const int is = look_of(party_outfit[p]);
@@ -519,6 +585,37 @@ static int look_now(int chr) { // whose name his is, given now: all of him are t
     }
     is = kind < 0 ? 0 : same ? kind : is;
     return is > 0 && is < LOOKS && kind_on(is >> 3) ? is : 0;
+}
+// MP2's Move to the Music opens the winners' models once more for their pose, one after the other in turn order and with nobody looked up in between
+// (Ultimate then takes all of them for the one looked up last). They have their coins by then. The place of the next one with that character; -1: not that.
+static int winners_pose(int chr, int scene) {
+    int of[4], n = 0;
+    if (!ram || program(scene) != 0x211) return -1;
+    for (int p = 0; p < 4; p++) {
+        const uint32_t at = *AT(uint32_t, 0x23EFFE0) + 0xFD2CC + p * 0x34, who = 0xD1108 + p * 0x38;
+        #define B_(a) ram[((a) & 0x1FFFFFFF) ^ 3]
+        const int won = (int16_t)(B_(at) << 8 | B_(at + 1));
+        if ((B_(who + 3) & 7) == chr && won > 1) { const int it = place_at(B_(who + 2)); if (it >= 0) of[n++] = it; }
+        #undef B_
+    }
+    return n ? of[poses[chr]++ % n] : -1;
+}
+// MP3's 22nd and Awful Tower open the four's models by controller, whoever's turn it is, and at
+// the end the winner's again. Ultimate goes by the order they were looked up in: with two of one character that was the other one.
+static int as_they_sit(int chr, int scene, int read) { // who of the party, or -1
+    int of[4], n = 0;
+    const int at = program(scene);
+    if (!ram || (at != 0x16 && at != 0x25)) return -1;
+    if (at != seen_in) scene_anew(at);
+    for (int pad = 0; pad < 4; pad++) for (int p = 0; p < 4; p++) if (party_chr[p] == chr && party_pad(p) == pad) { of[n++] = p; break; }
+    if (n < 2) return -1;
+    const int nth = read ? sat[chr]++ : sat[chr];
+    if (nth < n) return of[nth];
+    for (int i = 0; i < 4; i++) { // (the winner: who was given coins for it)
+        const uint32_t who = 0xD1108 + i * 0x38;
+        if ((ram[(who + 3) ^ 3] & 7) == chr && (int16_t)(ram[(who + 8) ^ 3] << 8 | ram[(who + 9) ^ 3]) > 1) return place_at(ram[(who + 2) ^ 3]);
+    }
+    return -1;
 }
 // Whose look the winners' name is, of those with that character: by the coins each was given for it (MP1's, MP2's or, for g = 2,
 // MP3's own numbers). -1: not to be told (nobody yet, or two of them who aren't alike). A duel has places there: 0, 1.
@@ -635,6 +732,11 @@ static void face_lift_dk(uint8_t* rdram, uint32_t base, int g, int look) { // (l
     const uint32_t v = named ? mine : text;
     if (now != v && (named || now == mine)) for (int b = 0; b < 4; b++) BYTE(place + b) = (uint8_t)(v >> (24 - 8 * b));
 }
+static int names_in(int g, int kind) { // how many names a message of that kind has (g: 0 MP1's, 1 MP2's, 2 MP3's; read off the games' own code)
+    static const struct { uint8_t kind, names; } k[3][5] = { { { 4, 1 }, { 5, 1 }, { 15, 2 }, { 19, 3 } }, { { 6, 1 }, { 7, 1 }, { 17, 2 }, { 21, 3 }, { 22, 4 } }, { { 22, 1 }, { 23, 1 }, { 30, 2 }, { 34, 3 }, { 35, 4 } } };
+    for (int i = 0; i < 5; i++) if (k[g][i].names && k[g][i].kind == kind) return k[g][i].names;
+    return 0;
+}
 static void theirs_named(uint8_t* rdram, int chr) {
     static const uint32_t kPlaces[2] = { 0x800C624C, 0x800CD028 }; // MP1's and MP2's, by character
     static uint32_t all_was[BASES][2];
@@ -665,7 +767,7 @@ static void theirs_named(uint8_t* rdram, int chr) {
     for (int k = 0; k < 8; k++) {
         const uint32_t message = THERE(g ? 0x800F9570 + k * 0x74 : 0x800ED740 + k * 0x68);
         if (getenv("MOD_SLOTS") && BYTE(message + 1)) fprintf(stderr, LOG "message %d: kind %d there %d step %d name %08X\n", k, BYTE(message), BYTE(message + 1), colour_at(rdram, message + (g ? 8 : 4)), word_at(rdram, THERE(kPlaces[g] + 4 * chr))); // (tests)
-        if (BYTE(message + 1) && colour_at(rdram, message + (g ? 8 : 4))) return;
+        if (BYTE(message + 1) && names_in(g, BYTE(message)) && colour_at(rdram, message + (g && names_in(g, BYTE(message)) < 4 ? 8 : 4))) return; // (not for "FINISH": the winner's comes while that is still there)
     }
     const uint32_t place = THERE(kPlaces[g] + 4 * chr), now = word_at(rdram, place), page_at = base + OUR_NAMES; // (addresses are where they are here)
     if (now < page_at || now >= page_at + 32 * BASES) {
@@ -697,7 +799,89 @@ static void theirs_named(uint8_t* rdram, int chr) {
 }
 // void cl_frame(): once a frame. (The loader's own part in the games: loader_n64.c)
 static void watch_models(uint8_t* rdram); // loader_voices.inl
-__declspec(dllexport) void cl_frame(uint8_t* rdram, Registers* ctx) { (void)ctx; ram = rdram; if (installed && *AT(uint32_t, 0x23EFFE0)) for (int b = 0; b < BASES; b++) theirs_named(rdram, b); if (installed) watch_models(rdram); }
+// How many coins the p-th player (in turn order) has been given for this minigame (winner_look()'s numbers).
+static int coins_won(uint8_t* rdram, int p, int g) {
+    const uint32_t base = *AT(uint32_t, 0x23EFFE0), at = g == 0 ? base + 0xF32BA + p * 0x30 : g == 1 ? base + 0xFD2CC + p * 0x34 : 0x800D1110 + p * 0x38;
+    return (int16_t)colour_at(rdram, at);
+}
+// Two of one base character, but not alike, who win as a team ("JESUS TETO WON!"): the games take a name by the character, so both would be called the
+// same. Before the letters are made, each of them gets the number of a character nobody plays, and that one's place in the table their name.
+// `room`: a place in the N64's memory for MP3's three names (loader_n64.c); MP1's and MP2's go into our page.
+static void team_named(uint8_t* rdram, uint32_t room) {
+    static const struct { uint32_t messages, size, first[5], table; } k[3] = { { 0x800ED740, 0x68, { 0, 0, 8, 8, 0 }, 0x800C624C }, { 0x800F9570, 0x74, { 0, 0, 12, 10, 8 }, 0x800CD028 }, { 0x800CD300, 0x74, { 0, 0, 12, 10, 8 }, 0x800A1410 } };
+    static struct { uint32_t was, now; } lent[6]; // MP3's table: put back once the message is gone (it measures its names again every frame)
+    const uint32_t base = *AT(uint32_t, 0x23EFFE0); const int g = base ? *AT(int, 0x22D7300) : 2;
+    if (g < 0 || g > 2 || (g < 2 && (base < 0x80800000 || base >= 0xA0000000))) return;
+    #define THERE_(a) (g == 2 ? (a) : base + ((a) & 0x7FFFFF))
+    #define HALF_(a, v) do { const uint32_t a_ = (a); BYTE(a_) = (uint8_t)((v) >> 8); BYTE(a_ + 1) = (uint8_t)(v); } while (0)
+    int there = 0;
+    for (int m = 0; g == 2 && m < 8; m++) there |= BYTE(k[2].messages + m * k[2].size + 1) && names_in(2, BYTE(k[2].messages + m * k[2].size)) > 1;
+    for (int c = 0; g == 2 && !there && c < 6; c++) if (lent[c].was) {
+        const uint32_t at = 0x800A1410 + 4 * c;
+        if (word_at(rdram, at) == lent[c].now) PUT(at, lent[c].was);
+        lent[c].was = 0;
+    }
+    for (int m = 0; m < 8; m++) {
+        const uint32_t message = THERE_(k[g].messages + m * k[g].size); const int n = names_in(g, BYTE(message));
+        if (!BYTE(message + 1) || n < 2) continue;
+        const uint32_t words = message + k[g].first[n];
+        if (getenv("MOD_COINS") && colour_at(rdram, message + 4) < 3) fprintf(stderr, LOG "team named: kind %d frame %d, %d %d (%d) for %d names\n", BYTE(message), colour_at(rdram, message + 4), colour_at(rdram, words), colour_at(rdram, words + 2), n > 2 ? colour_at(rdram, words + 4) : -1, n); // (tests)
+        if (colour_at(rdram, message + 4)) continue; // (its letters are made)
+        for (int chr = 0, spare = 0; chr < BASES; chr++) {
+            int at[4], look[4], these = 0, won = 0, alike = 1, letters = 0, all = 0;
+            for (int i = 0; i < n; i++) if (colour_at(rdram, words + 2 * i) == chr) at[these++] = i;
+            for (int p = 0; p < 4; p++) all += (BYTE(0x800D1108 + p * 0x38 + 3) & 7) == chr;
+            for (int p = 0; p < 4; p++) if ((BYTE(0x800D1108 + p * 0x38 + 3) & 7) == chr && (all == these || coins_won(rdram, p, g) > 1)) { // (all who play that character: it is them, coins or not)
+                const int l = look_of(outfit_at(chr, BYTE(0x800D1108 + p * 0x38 + 2)));
+                look[won++] = l > 0 && l < LOOKS && kind_on(l >> 3) ? l : 0;
+            }
+            if (these < 2 || won != these) continue;
+            for (int i = 0; i < won; i++) alike &= look[i] == look[0], letters += (int)strlen(CALLED(look[i]));
+            if (alike || (g == 0 && letters > 5 * won)) continue; // (MP1 has room for its own names, up to five letters)
+            for (int i = 0; i < won; i++) {
+                while (spare < 6 && (spare == party_chr[0] || spare == party_chr[1] || spare == party_chr[2] || spare == party_chr[3])) spare++;
+                if (spare == 6) break;
+                const uint32_t name = g == 2 ? room + 16 * (spare % 4) : base + OUR_NAMES + 32 * spare, place = THERE_(k[g].table + 4 * spare);
+                char say[24]; const int size = sprintf(say, g ? " %s " : "%s", CALLED(look[i]));
+                for (int b = 0; b <= size; b++) BYTE(name + b) = (uint8_t)say[b];
+                if (g == 2) { if (!lent[spare].was) lent[spare].was = word_at(rdram, place); lent[spare].now = name; }
+                PUT(place, name);
+                HALF_(words + 2 * at[i], spare);
+                spare++;
+            }
+        }
+    }
+}
+__declspec(dllexport) void cl_frame(uint8_t* rdram, Registers* ctx) {
+    ram = rdram; own_names = (uint32_t)ctx->r[4] + 64;
+    if (installed && *AT(uint32_t, 0x23EFFE0)) for (int b = 0; b < BASES; b++) theirs_named(rdram, b);
+    if (spaces_due) { spaces_due = 0; if (installed) own_spaces(rdram); }
+    if (installed) { team_named(rdram, (uint32_t)ctx->r[4]); watch_models(rdram); }
+}
+// Ultimate's mpu_numbered_name(player): their name in a list of the players ("Peach Western"), or 0 where nobody shares a character. The lists of all three
+// games have it, and the width of their windows. A new character's own name instead, always: MP1's Boo gives the third name a way of its own, so names.inl
+// never sees it ("Luka, Teto, Peach").
+static void numbered_name(uint8_t* rdram, Registers* ctx) {
+    const int p = (int)ctx->r[4];
+    numbered_name_was(rdram, ctx);
+    if (!installed || !own_names || p < 0 || p > 3) return;
+    #define OF(q) outfit_at(BYTE(0x800D1108 + (q) * 0x38 + 3) & 7, BYTE(0x800D1108 + (q) * 0x38 + 2))
+    const int it = OF(p), k = it >> 3;
+    const int black = it == BLACK_FUR && (BYTE(0x800D1108 + p * 0x38 + 3) & 7) == DONKEY_KONG;
+    if (!black && (it < 8 || it >= LOOKS || !kind_on(k) || !kinds[k].name[it & 7][0])) return;
+    int alike = 0, same = 0; char name[24];
+    for (int q = 0; q < 4; q++) if (q != p) {
+        const int o = OF(q);
+        if (o == it) same |= o >= 8 || (BYTE(0x800D1108 + q * 0x38 + 3) & 7) == DONKEY_KONG;
+        else if (k ? o >> 3 == k && strcmp(kinds[k].name[o & 7], kinds[k].name[it & 7]) == 0 : o < 8 && (BYTE(0x800D1108 + q * 0x38 + 3) & 7) == DONKEY_KONG) alike = 1;
+    }
+    const char* land = alike && (it & 7) ? black ? "Black" : names[it] : ""; // (two who have one name: their outfit with it, "Tundra Horror")
+    char number[4] = ""; if (same) snprintf(number, sizeof number, " P%d", p + 1);
+    snprintf(name, sizeof name, "%s%s%.*s%s", black ? "DK" : kinds[k].name[it & 7], *land ? " " : "", (int)strcspn(land, " "), land, number);
+    for (int i = 0; i < 24; i++) BYTE(own_names + 24 * p + i) = (uint8_t)name[i < (int)strlen(name) ? i : (int)strlen(name)];
+    ctx->r[2] = (uint64_t)(int64_t)(int32_t)(own_names + 24 * p);
+    #undef OF
+}
 // void cl_scene(scene): one begins, maybe the same again (MP1's and MP2's minigames are all scene 0x48).
 static void scene_begins(int scene) { asked_of(0, 0, scene, 2); }
 // (Tests: LOADER_TURNS=2031 has the game's players stand in that order, by controller, as after a board's draw: a minigame alone has them as they sit.)
@@ -722,6 +906,70 @@ __declspec(dllexport) void cl_places(uint8_t* rdram, Registers* ctx) {
         const int p = (had[i] = BYTE(at + 3), place_at(BYTE(at + 2))), to = p >= 0 && kinds[party_outfit[p] >> 3].flags & OWN_PLACES ? stand_in(p) : -1; // (only whose mod sees to the faces there)
         if (to >= 0) BYTE(at + 3) = (uint8_t)to;
     }
+}
+// The duel boards: a space somebody has made theirs shows their character's face, a picture of 32 x 32 for each of the eight (MP3's 0013/231 on; in memory the
+// kinds of spaces are at 0x801050B0, the characters' from the 11th on). Two who play as one character: Ultimate gives the second the next one's place, in grey.
+// A new character's is drawn into the same frame, from the face the menus have. Ultimate asks for each picture as the board begins (that is all we hear of it:
+// its function there is one of those Ultimate has changed, so a hook would undo that), and they are all there by the next frame.
+static void own_space(uint8_t* rdram, uint32_t at, int look, int base) {
+    const int colours = (int)word_at(rdram, at + 4), had = colours;
+    if (word_at(rdram, at) != 5 || colours < 64 || colours > 256 || word_at(rdram, at + 8) != 32 || word_at(rdram, at + 12) != 32) return;
+    if (faces[base].rgba == NULL || faces[base].n < 4 * (size_t)faces[base].w * faces[base].h || !faces[base].w || !faces[base].h) return;
+    const uint32_t pal = at + 16, pix = at + ((16 + 2 * had + 7) & ~7);
+    #define TILE(x, y) colour_at(rdram, pal + 2 * BYTE(pix + 32 * (y) + (x)))
+    const int edge = TILE(16, 0), corner = TILE(3, 3), line = TILE(16, 1);
+    int ground = corner, most = 0; // (what is seen most along the frame: the old face touches it here and there)
+    #define ALONG(k) TILE((k) % 4 == 0 ? 2 : (k) % 4 == 1 ? 29 : 10 + (k) / 4, (k) % 4 == 2 ? 2 : (k) % 4 == 3 ? 29 : 10 + (k) / 4)
+    for (int i = 0; i < 48; i++) {
+        const int c = ALONG(i); int like = 0;
+        for (int j = 0; j < 48; j++) { const int d = ALONG(j), r = (c >> 11 & 31) - (d >> 11 & 31), g = (c >> 6 & 31) - (d >> 6 & 31), b = (c >> 1 & 31) - (d >> 1 & 31); like += r * r + g * g + b * b < 12; }
+        if (like > most && c != line) most = like, ground = c;
+    }
+    uint8_t* face = malloc(faces[base].n);
+    if (face == NULL) return;
+    memcpy(face, faces[base].rgba, faces[base].n);
+    const int w = (int)faces[base].w, h = (int)faces[base].h;
+    kinds[look >> 3].face(face, w, h, look & 7);
+    uint16_t want[32 * 32], has[256]; int n = 0;
+    for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
+        const int ax = x < 16 ? 15 - x : x - 16, ay = y < 16 ? 15 - y : y - 16, out = ax > ay ? ax : ay;
+        int c = out == 15 ? edge : out == 14 ? line : ax + ay > 22 ? corner : ax + ay > 20 ? line : ground;
+        if (out < 14 && ax + ay <= 20 && ax < 13 && ay < 13) { // (26 dots of the face)
+            const int x0 = (x - 3) * w / 26, x1 = (x - 2) * w / 26, y0 = (y - 3) * h / 26, y1 = (y - 2) * h / 26; int sum[4] = { 0 }, k = 0;
+            for (int v = y0; v < (y1 > y0 ? y1 : y0 + 1); v++) for (int u = x0; u < (x1 > x0 ? x1 : x0 + 1); u++, k++) {
+                const uint8_t* p = face + 4 * (v * w + u);
+                for (int i = 0; i < 3; i++) sum[i] += p[i] * p[3];
+                sum[3] += p[3];
+            }
+            const int under[3] = { (c >> 11 & 31) * 255 / 31, (c >> 6 & 31) * 255 / 31, (c >> 1 & 31) * 255 / 31 }; int to[3];
+            for (int i = 0; i < 3; i++) to[i] = (sum[i] + under[i] * (255 * k - sum[3])) / (255 * k);
+            c = to[0] >> 3 << 11 | to[1] >> 3 << 6 | to[2] >> 3 << 1 | 1;
+        }
+        want[32 * y + x] = (uint16_t)c;
+    }
+    free(face);
+    for (int k = 0; k < 32 * 32; k++) { // (the first of a colour takes a place while there are some, the others the nearest)
+        int best = -1, least = 1 << 30;
+        for (int i = 0; i < n && least; i++) {
+            const int r = (has[i] >> 11 & 31) - (want[k] >> 11 & 31), g = (has[i] >> 6 & 31) - (want[k] >> 6 & 31), b = (has[i] >> 1 & 31) - (want[k] >> 1 & 31), d = r * r + g * g + b * b;
+            if (d < least) least = d, best = i;
+        }
+        if (least > (n < colours / 2 ? 0 : 3) && n < colours) has[best = n++] = want[k];
+        BYTE(pix + k) = (uint8_t)best;
+    }
+    for (int i = 0; i < n; i++) { BYTE(pal + 2 * i) = (uint8_t)(has[i] >> 8); BYTE(pal + 2 * i + 1) = (uint8_t)has[i]; }
+}
+static void own_spaces(uint8_t* rdram) {
+    const int a = BYTE(0x800D110B) & 7, b = BYTE(0x800D110B + 0x38) & 7;
+    for (int p = 0; p < 2; p++) {
+        const int chr = p ? b : a, outfit = outfit_at(chr, BYTE(0x800D110A + p * 0x38)), look = look_of(outfit);
+        const uint32_t at = word_at(rdram, 0x801050B0 + 4 * (11 + (p && a == b ? (chr + 1) % 8 : chr)));
+        if (look >= 8 && look < LOOKS && kind_on(look >> 3) && at >= 0x80000000 && at < 0x80800000 - 0x800) own_space(rdram, at, look, chr);
+    }
+}
+static uint32_t space_picture(uint8_t* rdram, int type, uint32_t file) {
+    if (type == 18) spaces_due = 1;
+    return space_picture_was(rdram, type, file);
 }
 // Which kind each character is. A mod doesn't choose it, so nobody has to know what others chose: it is made from the mod's id. So it is the
 // same on every PC and stays the same, whatever else is there (saves and online matches have it). Two ids that come to one number: in the

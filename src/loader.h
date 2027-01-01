@@ -60,6 +60,7 @@ typedef struct {
     // or -1. Every mod with a voice is to ask here, each once for each voice, so that all have the same answer. For that player only what is yours is replaced.
     int  (*speaks)(uint8_t* rdram, const Character* who, uint32_t recording);
     // Since 1.1.1. For a message with two names ("X's coins go to Y"): the look of the first (place 0) or the second (1), given now. -1: not to be told.
+    // Since 1.1.2 also: 2 for who comes first in MP1's results on a board, 3 for who comes last (the loader before answers -1).
     int  (*look_named)(int chr, int place);
 } Loader;
 // CharacterLoader.dll exports  const Loader* mpu_loader(void).
