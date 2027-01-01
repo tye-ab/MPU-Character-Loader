@@ -1,6 +1,6 @@
 [manifest]
 id = "mpu_character_loader"
-version = "1.1.2"
+version = "1.2.0"
 display_name = "Character Loader"
 description = "Lets new characters and outfits be added to the game, several at once. It does nothing by itself: the character mods need it. For Mario Party Ultimate 1.0.7. Needs CharacterLoader.dll beside it in the mods folder."
 short_description = "What the character mods need to work, alone or together."

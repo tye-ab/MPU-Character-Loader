@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <intrin.h>
 #include "loader.h"
 
 __declspec(dllexport) uint32_t recomp_api_version = 1;
@@ -55,10 +56,13 @@ enum { PICKER = 13, PARTY = 1 };
 
 static const char** names; // the game's six, Black Fur, none; then each character's eight places (in the page near the program)
 
+static int is_off(int kind); // loader_menu.inl: on the Mods page
+static int online(void); // .. in a room, or a match: there, who is off isn't there at all (the others may not have them)
+static int listing;
 static int fits(int chr, int c) { // the outfit as that character can wear it
     if (c < 0 || c >= 8 * KINDS || (c & 7) >= outfits_of(c >> 3)) return 0;
-    if (c >= 8) return kinds[c >> 3].chr == (chr & 7) && kind_on(c >> 3) ? c : c & 7;
-    return c == BLACK_FUR && !((chr & 7) == DONKEY_KONG && BLACK) ? 0 : c;
+    if (c >= 8) return kinds[c >> 3].chr == (chr & 7) && kind_on(c >> 3) && !(online() && is_off(c >> 3)) ? c : c & 7;
+    return c == BLACK_FUR && !((chr & 7) == DONKEY_KONG && BLACK && !((listing || online()) && is_off(0))) ? 0 : c;
 }
 static int dressed(int chr) { return ((uint8_t (*)(int))(exe + 0x1DBAB0))(chr) & 1; }
 
@@ -71,7 +75,7 @@ static const char* costume_name(int chr, int c) {
     return dressed(chr) ? names[fits(chr, c)] : "-";
 }
 // The outfit nearest `want` that is free, of the same one of the Kongs.
-static int choosing, listing; // a character is being chosen; an outfit list is being made
+static int choosing; static int listing; // a character is being chosen; an outfit list is being made
 static int nearest(int chr, int want, int now, int (*is_free)(int p, int chr, int c), int p) {
     const int kind = (choosing ? now : want) >> 3, first = 8 * kind, n = outfits_of(kind);
     if (listing && now >> 3 != kind) return -1; // (another Kong's)
@@ -125,7 +129,7 @@ static void put(uint32_t rva, const void* from, size_t n);
 static int mg_whose = -1, mg_kind; // whose list it is, if he is one of the characters (the list is the plain one, and what comes of it his)
 static void free_play(int p) {
     const int kind = fits(mg_players[p & 3], mg_costumes[p & 3]) >> 3;
-    const uint8_t n = (mg_players[p & 3] & 7) == DONKEY_KONG && BLACK && !kind ? OUTFITS : kind ? outfits_of(kind) : OUTFITS - 1;
+    const uint8_t n = (mg_players[p & 3] & 7) == DONKEY_KONG && BLACK && !is_off(0) && !kind ? OUTFITS : kind ? outfits_of(kind) : OUTFITS - 1;
     mg_whose = kind ? p & 3 : -1; mg_kind = kind;
     if (kind) mg_costumes[p & 3] &= 7;
     for (int k = 0; k < 3; k++) if (*AT(uint8_t, kFreePlay[k]) != n) put(kFreePlay[k], &n, 1);
@@ -193,7 +197,10 @@ static int worn_by(int chr, uint32_t file, int scene, int read) {
     return c < 8 ? c : kinds[c >> 3 & (KINDS - 1)].flags & PLAIN_MODEL ? 0 : c & 7; // (the outfit's own model; the rest is the mod's)
 }
 static int installed;
+static struct Given { const Character* who; char id[64]; int kind; } given[KINDS];
+static int givens;
 #include "loader_screen.inl"
+#include "loader_menu.inl"
 
 typedef struct { uint32_t at; uint8_t n, was[8], to[8]; } Patch;
 #define LIMIT(at, a, b) { at, 1, { a }, { b } }
@@ -217,6 +224,23 @@ static const Patch kPatches[] = {
     { 0x1CEE2B, 6, { 0x41, 0x83, 0xFE, 0x06, 0x0F, 0x83 }, { 0x45, 0x84, 0xF6, 0x90, 0x0F, 0x84 } }, { 0x1CEF2E, 6, { 0x41, 0x83, 0xFE, 0x06, 0x0F, 0x82 }, { 0x45, 0x84, 0xF6, 0x90, 0x0F, 0x85 } },
     LIMIT(0x1DFCF0, 6, 7), LIMIT(0x1DFDC8, 6, 7), LIMIT(0x1DFE21, 6, 7), // Free Play's
 };
+// RT64's RSP::drawIndexedTri: a triangle whose corners were never loaded. MP2's Bowser's Big Blast (2:65) now and then begins with one (the same with no mods,
+// and with four different characters): nothing is in this frame's lists yet, and it reads from address 0. Such a triangle is left out.
+// A corner is a number in the frame's lists (`raw`), or one of the RSP's slots that holds such a number. The lists grow together: the first one tells.
+static void (*triangle_was)(uint8_t*, uint32_t, uint32_t, uint32_t, uint8_t);
+static int no_guard, fake_every; // (tests: MOD_NOGUARD=1 without this; MOD_NOVERTS=n: before every n-th triangle the lists are emptied, as in the crash)
+static void triangle(uint8_t* rsp, uint32_t a, uint32_t b, uint32_t c, uint8_t raw) {
+    uint8_t* const queue = *(uint8_t**)(*(uint8_t**)rsp + 0x1388);
+    float** const list = (float**)(queue + 0x60 + *(int32_t*)(queue + 0x41464) * (int64_t)0x1050 + 0x38); // (texture coordinates, two a corner: begin, end, room's end)
+    static unsigned drawn, left_out; float* had[3]; int fake = 0;
+    if (fake_every && ++drawn % (unsigned)fake_every == 0) { fake = 1; memcpy(had, list, sizeof had); memset(list, 0, sizeof had); }
+    const uint32_t* const slots = (const uint32_t*)(rsp + 0x2C14); const uint64_t there = (uint64_t)(list[1] - list[0]) / 2;
+    if (no_guard || (raw ? a < there && b < there && c < there : slots[a] < there && slots[b] < there && slots[c] < there)) triangle_was(rsp, a, b, c, raw);
+    else if (left_out++ < 20 || left_out % 1000 == 0) fprintf(stderr, LOG "a triangle without corners left out (%u; %u corners there)\n", left_out, (unsigned)there);
+    if (fake) memcpy(list, had, sizeof had);
+}
+static void (*before_compared_was)(uint8_t*, Registers*);
+static void before_compared(uint8_t* rdram, Registers* ctx); // (names_same_place())
 typedef struct { uint32_t at; uint8_t n, was[8]; void* to; void** old; } Detour; // (`was`: whole instructions where there's an `old`, no addresses in them)
 static const Detour kDetours[] = {
     { 0x191860, 5, { 0x56, 0x48, 0x83, 0xEC, 0x20 }, (void*)worn, NULL },
@@ -237,7 +261,30 @@ static const Detour kDetours[] = {
     { 0x3C38A0, 7, { 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20 }, (void*)sprite_picture, (void**)&sprite_picture_was },
     { 0x92250, 6, { 0x56, 0x57, 0x48, 0x83, 0xEC, 0x28 }, (void*)space_picture, (void**)&space_picture_was },
     { 0x11AB3D0, 7, { 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xC0 }, (void*)queue_image, (void**)&queue_image_was },
+    { 0x1AE310, 6, { 0x41, 0x57, 0x41, 0x56, 0x56, 0x57 }, (void*)show_page, (void**)&show_was }, // (these six: loader_menu.inl)
+    { 0x1AE2A0, 5, { 0x48, 0x83, 0xEC, 0x28, 0x80 }, (void*)back, NULL },
+    { 0x1A39E0, 6, { 0x56, 0x57, 0x48, 0x83, 0xEC, 0x28 }, (void*)new_page, (void**)&new_page_was },
+    { 0x1ACB00, 6, { 0x41, 0x57, 0x41, 0x56, 0x41, 0x55 }, (void*)refresh_mods, (void**)&refresh_mods_was },
+    { 0x1A3700, 7, { 0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x60 }, (void*)button_made, (void**)&button_was },
+    { 0x11ED1A0, 7, { 0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x30 }, (void*)mod_details, (void**)&mod_details_was },
+    { 0x2BE580, 5, { 0x55, 0x41, 0x57, 0x41, 0x56 }, (void*)identity_of, (void**)&identity_of_was },
+    { 0x1DEFE0, 5, { 0x56, 0x48, 0x83, 0xEC, 0x40 }, (void*)size_face, (void**)&size_face_was },
+    { 0x243B10, 5, { 0x56, 0x48, 0x83, 0xEC, 0x20 }, (void*)before_compared, (void**)&before_compared_was },
+    { 0x12F46C0, 5, { 0x55, 0x41, 0x57, 0x41, 0x56 }, (void*)triangle, (void**)&triangle_was },
 };
+// How a material's colours are mixed (Ultimate's mpu_vm_material, called from one place; its beginning can't be moved: an address is in it). In MP1's
+// minigames a part without a picture shows its light alone, as MP1 does it, and that light is made of its colour. Paddle Battle has a second light, so
+// bright that everything plain goes white there; the game's own characters have pictures nearly everywhere, ours hardly any. MP3's way, which Ultimate
+// would have changed, mixes the part's colour in: for ours that stays. They are told by their colours in the shade, exactly half of those in the light.
+#define MIXED_CALL 0x4595E4
+#define MIXED 0x139A90
+static void mixed(uint8_t* rdram, uint64_t material, uint64_t picture, uint64_t* high, uint64_t* low) {
+    const uint64_t had[2] = { *high, *low };
+    ((void (*)(uint8_t*, uint64_t, uint64_t, uint64_t*, uint64_t*))(exe + MIXED))(rdram, material, picture, high, low);
+    if ((int32_t)picture != -1 || program(0x48) != 0x133 || (uint32_t)material - 0x80000000u >= 0x7FFFF0u) return;
+    for (int i = 1; i < 4; i++) if (rdram[(((uint32_t)material & 0x7FFFFF) + i) ^ 3] != rdram[(((uint32_t)material & 0x7FFFFF) + 4 + i) ^ 3] / 2) return;
+    *high = had[0]; *low = had[1];
+}
 static const uint32_t kTables[] = { 0x1CEE67, 0x1DFCE7 }; // lea of the names
 static const uint8_t kLea[2][3] = { { 0x48, 0x8D, 0x0D }, { 0x48, 0x8D, 0x3D } };
 #define NAMES 0x1AB3AE0
@@ -269,6 +316,7 @@ static int as_expected(void) {
         memcpy(&d, exe + kTables[i] + 3, 4);
         if (memcmp(exe + kTables[i], kLea[i], 3) != 0 || kTables[i] + 7 + d != NAMES) return 0;
     }
+    { int32_t d; memcpy(&d, exe + MIXED_CALL + 1, 4); if (exe[MIXED_CALL] != 0xE8 || MIXED_CALL + 5 + d != MIXED) return 0; }
     return strcmp(*AT(const char*, NAMES), "Normal outfit") == 0 && strcmp(AT(const char*, NAMES)[5], "Mystery Land") == 0;
 }
 static uint8_t *page, *code;
@@ -281,6 +329,7 @@ static void names_made(void) { // the outfits' names, by number
     for (int c = 8; c < 8 * KINDS; c++) names[c] = kind_on(c >> 3) && kinds[c >> 3].outfit[c & 7][0] ? kinds[c >> 3].outfit[c & 7] : names[(c & 7) % 6];
 }
 static void install(void) {
+    no_guard = getenv("MOD_NOGUARD") != NULL; if (getenv("MOD_NOVERTS")) fake_every = atoi(getenv("MOD_NOVERTS"));
     exe = (uint8_t*)GetModuleHandleW(NULL);
     if (!as_expected() || (page = near_page()) == NULL) {
         fprintf(stderr, LOG "this isn't the version of the game the character loader was made for (or an old character mod is on as well): nothing is changed\n");
@@ -291,7 +340,8 @@ static void install(void) {
     names[6] = names[7] = "Black Fur";
     names_made();
     code = page + 0x1000;
-    party_jump = room_for((void*)party_chosen); mg_jump = room_for((void*)mg_chosen);
+    party_jump = room_for((void*)party_chosen); mg_jump = room_for((void*)mg_chosen); menu_jump = room_for((void*)menu_pressed);
+    const uint8_t* mixed_stub = room_for((void*)mixed);
     uint8_t* stubs[COUNT(kDetours)];
     DWORD was;
     for (size_t i = 0; i < COUNT(kDetours); i++) {
@@ -311,6 +361,7 @@ static void install(void) {
         put(kDetours[i].at, jump, 5);
     }
     for (size_t i = 0; i < COUNT(kPatches); i++) put(kPatches[i].at, kPatches[i].to, kPatches[i].n);
+    { const int32_t d = reach(mixed_stub, MIXED_CALL + 5); put(MIXED_CALL + 1, &d, 4); }
     installed = 1;
     fprintf(stderr, LOG "ready\n");
 }
@@ -361,13 +412,14 @@ static void uninstall(void) {
     for (int k = 0; k < KINDS; k++) undone(k);
     installed = 0;
     for (size_t i = 0; i < COUNT(kPatches); i++) put(kPatches[i].at, kPatches[i].was, kPatches[i].n);
+    { const int32_t d = MIXED - (MIXED_CALL + 5); put(MIXED_CALL + 1, &d, 4); }
     for (size_t i = 0; i < COUNT(kDetours); i++) put(kDetours[i].at, kDetours[i].was, 5);
     for (size_t i = 0; i < COUNT(kTables); i++) { const int32_t d = reach(exe + NAMES, kTables[i] + 7); put(kTables[i] + 3, &d, 4); }
     // (the page stays: a thread may be on its way back through it; what the screen still has of ours does nothing from now on)
     DWORD was;
     const void* f = exe + 0x1DBAB0; // (dressed(): of no effect)
     if (VirtualProtect(page + 0x1000, 0x1000, PAGE_READWRITE, &was)) {
-        memcpy((uint8_t*)party_jump + 6, &f, 8); memcpy((uint8_t*)mg_jump + 6, &f, 8);
+        memcpy((uint8_t*)party_jump + 6, &f, 8); memcpy((uint8_t*)mg_jump + 6, &f, 8); memcpy((uint8_t*)menu_jump + 6, &f, 8);
         VirtualProtect(page + 0x1000, 0x1000, PAGE_EXECUTE_READ, &was);
     }
 }
@@ -388,6 +440,14 @@ static int seens, seen_in = -1, models[4];              // how many of them, whi
 static int program(int scene) { return scene == 0x48 && *AT(uint8_t, 0x23EFFA1) ? (*AT(int, 0x22D7300) + 1) << 8 | *AT(uint8_t, 0x23EFFA4) : scene; }
 static void scene_anew(int scene) { seens = 0; seen_in = scene; memset(models, 0, sizeof models); memset(bodies, 0, sizeof bodies); memset(up_was, -1, sizeof up_was); memset(poses, 0, sizeof poses); memset(sat, 0, sizeof sat); }
 enum { DUELS = 49, LAST_ALONE = 71 };
+// MP3's Duel Mode: two play, but the party keeps its third and fourth place as they were, maybe with the plain character of somebody new ("YOSHI START" for the
+// Giant Chicken, every second time). Its boards are the scenes 0x5B to 0x60, its opening 0x64; it is over with the title (0x58) or one of MP3's other boards (0x48 may be
+// an MP2 duel in it).
+static int duel_mode;
+static void duel_seen(int scene) {
+    if ((scene >= 0x5B && scene <= 0x60) || scene == 0x64) duel_mode = 1;
+    else if (scene == 0x58 || (scene >= 0x49 && scene <= 0x4F)) duel_mode = 0;
+}
 // Where round_the_party()'s count would take the wrong one of two with one character. By program(), found by playing every minigame with four different
 // characters and playing the count over what came. One model file opened twice for a player before the next one's:
 static int in_pairs(int at) { return at == 0x2C /* Rockin' Raceway */ || at == 1 /* Hand, Line and Sinker: the three's */; }
@@ -416,10 +476,10 @@ static void turn_order(int* to) {
 static int round_the_party(uint32_t model, int scene, int base) {
     const int chr = base, up = looked_up(chr);
     int of[4], n = 0, best = -1, i = 0;
-    int turns[4]; turn_order(turns);
+    int turns[4]; turn_order(turns); duel_seen(scene);
     if (program(scene) != seen_in) scene_anew(program(scene));
-    for (int k = 0; k < 4; k++) if (party_chr[turns[k]] == chr) of[n++] = turns[k];
-    if (n < 2) return worn_alone(chr);
+    for (int k = 0; k < (duel_mode ? 2 : 4); k++) if (party_chr[turns[k]] == chr) of[n++] = turns[k];
+    if (n < 2) return duel_mode && n ? party_outfit[of[0]] : worn_alone(chr);
     if (((scene == 0x48 && model == kTargets[base]) || seen_in == 0x11D /* MP1's 30th */ || seen_in == 0x16F || seen_in == 0x219 /* Bobsled Run */ || seen_in == 0x25F || seen_in == 0x260 /* pages of rules */) && up >= 0 && up < 4 && party_chr[up] == chr) return party_outfit[up]; // (each looked up right before)
     if (scene == 0x48 && kArchers[base][0] && (model == kArchers[base][0] || model == kArchers[base][1])) return last_of(base); // (right after the body they belong to)
     if (!(model & 0x80000000) && after_body(seen_in) && bodies[base] > 0) return last_of(base);
@@ -694,12 +754,58 @@ static void own_text(int chr, int kind) {
     if (n > 0 && n <= 7) sprintf(say, n > 5 ? "%s" : " %s ", shout(kind)); else memcpy(say, kTexts[t].say, 8);
     for (int i = 0; i < 8; i++) put(kTexts[t].at[i], &say[i], 1);
 }
+// MP1's messages: with both of a pair in the party (Luigi and Waluigi, Peach and Daisy) Ultimate writes all four names anew as each starts,
+// a letter each in eight instructions as MP2's above. (With only one of them the name is in MP1's own list: theirs_named().)
+static void own_text1(int chr, int kind) {
+    static const uint32_t kAt[4][8] = { { 0x14A2CA, 0x14A2E5, 0x14A301, 0x14A31D, 0x14A338, 0x14A354, 0x14A370, 0x14A38C }, { 0x14A3A3, 0x14A3BE, 0x14A3DA, 0x14A3F6, 0x14A40C, 0x14A428, 0x14A444, 0x14A460 },
+        { 0x14A477, 0x14A492, 0x14A4AE, 0x14A4CA, 0x14A4E0, 0x14A4FC, 0x14A518, 0x14A534 }, { 0x14A54B, 0x14A566, 0x14A582, 0x14A59E, 0x14A5B4, 0x14A5D0, 0x14A5EC, 0x14A608 } };
+    static int now[4], able[4]; // (able: 1 it is there, -1 not)
+    const int t = chr == WALUIGI ? 0 : chr == DAISY ? 1 : chr == LUIGI ? 2 : chr == PEACH ? 3 : -1;
+    if (t < 0) return;
+    char say[8] = ""; strcpy(say, kNames[chr]);
+    if (able[t] == 0) {
+        able[t] = 1;
+        for (int i = 0; i < 8; i++) if (exe[kAt[t][i] - 3] != 0xC6 || exe[kAt[t][i]] != (uint8_t)say[i]) able[t] = -1;
+        if (able[t] < 0) fprintf(stderr, LOG "MP1's text for %s isn't as expected\n", kNames[chr]);
+    }
+    if (able[t] < 0 || kind == now[t]) return;
+    now[t] = kind;
+    if (kind && *shout(kind)) { memset(say, 0, sizeof say); strncpy(say, shout(kind), 7); } // (there is room for seven)
+    for (int i = 0; i < 8; i++) put(kAt[t][i], &say[i], 1);
+}
+// MP2's Face Lift: Ultimate makes Waluigi's and Daisy's corner names out of a list of its own, nine bytes each, seven letters at most (spaces are left out).
+static void lift_text(int chr, int look) { // (look: 0 for the game's own)
+    static const char kOwn[2][10] = { "WALUIGI\0", " DAISY \0" };
+    static int now[2], able[2];
+    const int t = chr - WALUIGI; const uint32_t at = 0x1AABC60 + 9 * t;
+    if (able[t] == 0 && (able[t] = memcmp(exe + at, kOwn[t], 9) ? -1 : 1) < 0) fprintf(stderr, LOG "Face Lift's text for %s isn't as expected\n", kNames[chr]);
+    if (able[t] < 0 || look == now[t]) return;
+    now[t] = look;
+    char say[10] = ""; memcpy(say, kOwn[t], 9);
+    if (look && *shout(look)) { memset(say, ' ', 7); memcpy(say, shout(look), strlen(shout(look)) < 7 ? strlen(shout(look)) : 7); }
+    for (int i = 0; i < 7; i++) if (say[i] != ' ' && (say[i] < 'A' || say[i] > 'Z')) say[i] = ' ';
+    put(at, say, 9);
+}
+static int plays(int chr) { for (int p = 0; p < 4; p++) if (party_chr[p] == chr) return 1; return 0; }
 // The two Face Lifts have names of their own for their corners, in letters of two bytes each (0x82, 0x60 + n), with room for the game's own
 // only, and a table of where each is, by character. It gets the address of another in Ultimate's page, while everybody with it has one name.
 enum { OUR_NAMES = 0x2F8100, OUR_LIFT_NAMES = 0x2F8200 }; // (in that page: 32 bytes for each character. Ultimate has its own names from 0x2F8000 on)
 static void face_lift_named(uint8_t* rdram, uint32_t base, int g, int chr, int look) { // (look: 0 for the game's own)
     static const uint32_t kTexts[2][6] = { { 0x800FC924, 0x800FC918, 0x800FC90C, 0x800FC900, 0x800FC8F4, 0x800FC8EC }, { 0x80109B48, 0x80109B3C, 0x80109B30, 0x80109B24, 0x80109B18, 0x80109B10 } };
-    if (chr > DONKEY_KONG) return; // (Ultimate gives Waluigi's and Daisy's as they are drawn)
+    if (chr > DONKEY_KONG) { // Ultimate has Waluigi's and Daisy's in lists of its own
+        if (g) { lift_text(chr, look); return; }
+        static uint32_t was[2];
+        const uint32_t list = word_at(rdram, base + 0x2F0068), at = list + 4 * (chr - WALUIGI), ours = base + OUR_LIFT_NAMES + 32 * chr;
+        if (list < 0x80000000 || list >= 0xA0000000) return;
+        const uint32_t there = word_at(rdram, at);
+        if (there != ours) { if (there < 0x80000000 || there >= 0xA0000000 || BYTE(there) != 0x82 || BYTE(there + 1) != 0x60 + kNames[chr][0] - 'A') return; was[chr - WALUIGI] = there; }
+        const char* say = look ? shout(look) : ""; const int n = (int)strlen(say); int named = n > 0 && n <= 11;
+        for (int i = 0; i < n; i++) named &= say[i] == ' ' || (say[i] >= 'A' && say[i] <= 'Z');
+        if (named) for (int i = 0; i < 16; i++) { const int c = i >= n ? 0 : say[i] == ' ' ? 0x8140 : 0x8260 + say[i] - 'A'; BYTE(ours + 2 * i) = (uint8_t)(c >> 8); BYTE(ours + 2 * i + 1) = (uint8_t)c; }
+        const uint32_t v = named ? ours : was[chr - WALUIGI];
+        if (v && there != v) for (int b = 0; b < 4; b++) BYTE(at + b) = (uint8_t)(v >> (24 - 8 * b));
+        return;
+    }
     const uint32_t old = kTexts[g][chr], place = base + ((g ? 0x80109A24 : 0x800FC7AC) & 0x7FFFFF) + 4 * chr, text = base + (old & 0x7FFFFF), mine = base + OUR_LIFT_NAMES + 32 * chr;
     for (int i = 0; kNames[chr][i]; i++) if (BYTE(text + 2 * i) != 0x82 || BYTE(text + 2 * i + 1) != 0x60 + kNames[chr][i] - 'A') return; // (not there)
     const uint32_t now = word_at(rdram, place);
@@ -713,6 +819,7 @@ static void face_lift_named(uint8_t* rdram, uint32_t base, int g, int chr, int l
     const uint32_t v = named ? mine : text;
     if (now != v && (named || now == mine)) for (int b = 0; b < 4; b++) BYTE(place + b) = (uint8_t)(v >> (24 - 8 * b));
 }
+static int pair_of(int chr) { return chr > DONKEY_KONG ? chr - 5 : chr == LUIGI || chr == PEACH ? chr + 5 : -1; } // (Luigi and Waluigi, Peach and Daisy: one place in MP1 and MP2)
 // MP1 and MP2 run in memory of their own, and have the names for the letters after their minigames there ("DK WON!"):
 // a table of where each is. The characters' are put in the page Ultimate keeps there for itself (0x802F0000), 32 bytes
 // for each character.
@@ -748,7 +855,7 @@ static void theirs_named(uint8_t* rdram, int chr) {
     const int won = winner_look(rdram, chr, g);
     #define CALLED(l) ((l) ? shout(l) : kNames[chr])
     static const uint32_t kUltimates[BASES] = { 0, 0x2F8020, 0x2F8030, 0, 0, 0, 0x2F8000, 0x2F8010 }; // (where it has its own " LUIGI " and so on for MP2)
-    if (won >= 0) for (int place = 0; place < (g == 1 && kUltimates[chr] ? 2 : 1); place++) { // (its place in the page, and in MP2 where Ultimate has its " PEACH ")
+    if (won >= 0) for (int place = 0; place < (kUltimates[chr] && (g == 1 || (plays(chr) && plays(pair_of(chr)))) ? 2 : 1); place++) { // (its place in the page, and where Ultimate has its " PEACH ")
         const uint32_t at = base + (place ? kUltimates[chr] : OUR_NAMES + 32 * chr);
         char is[16], to[16]; const int n = sprintf(to, g ? " %s " : "%s", CALLED(won));
         for (int l = 0; l < LOOKS; l++) {
@@ -758,7 +865,11 @@ static void theirs_named(uint8_t* rdram, int chr) {
     }
     if (g == 1) own_text(chr, won >= 0 ? won : look_now(chr));
     face_lift_named(rdram, base, g, chr, one_look(chr));
-    if (chr > DONKEY_KONG) return; // (theirs aren't in the games' tables: MP1 says Waluigi and Daisy)
+    // MP1's list has six: Waluigi's and Daisy's names are written over Luigi's and Peach's there, unless those play too (own_text1()).
+    const int pair = pair_of(chr), place_of = chr > DONKEY_KONG ? chr - 5 : chr;
+    if (g == 0 && pair >= 0) own_text1(chr, plays(pair) && plays(chr) ? won >= 0 ? won : look_now(chr) : 0);
+    if (g == 0 && pair >= 0 && plays(pair) && plays(chr)) return; // (then the list is Ultimate's to fill)
+    if (chr > DONKEY_KONG ? g == 1 || !plays(chr) || plays(pair) : g == 0 && pair >= 0 && !plays(chr) && plays(pair)) return; // (MP2's are own_text()'s)
     #define THERE(a) (base + ((a) & 0x7FFFFF))
     #define PUT(a, v) do { const uint32_t a_ = (a), v_ = (v); for (int b_ = 0; b_ < 4; b_++) BYTE(a_ + b_) = (uint8_t)(v_ >> (24 - 8 * b_)); } while (0)
     // Not while a message is under way: its letters were made for the name there was, and another length would run over.
@@ -766,10 +877,10 @@ static void theirs_named(uint8_t* rdram, int chr) {
     // in MP1's, +8 in MP2's. At step 0 it is just in time: MP1 loads its data anew right when the winner's comes.
     for (int k = 0; k < 8; k++) {
         const uint32_t message = THERE(g ? 0x800F9570 + k * 0x74 : 0x800ED740 + k * 0x68);
-        if (getenv("MOD_SLOTS") && BYTE(message + 1)) fprintf(stderr, LOG "message %d: kind %d there %d step %d name %08X\n", k, BYTE(message), BYTE(message + 1), colour_at(rdram, message + (g ? 8 : 4)), word_at(rdram, THERE(kPlaces[g] + 4 * chr))); // (tests)
+        if (getenv("MOD_SLOTS") && BYTE(message + 1)) fprintf(stderr, LOG "message %d: kind %d there %d step %d name %08X\n", k, BYTE(message), BYTE(message + 1), colour_at(rdram, message + (g ? 8 : 4)), word_at(rdram, THERE(kPlaces[g] + 4 * place_of))); // (tests)
         if (BYTE(message + 1) && names_in(g, BYTE(message)) && colour_at(rdram, message + (g && names_in(g, BYTE(message)) < 4 ? 8 : 4))) return; // (not for "FINISH": the winner's comes while that is still there)
     }
-    const uint32_t place = THERE(kPlaces[g] + 4 * chr), now = word_at(rdram, place), page_at = base + OUR_NAMES; // (addresses are where they are here)
+    const uint32_t place = THERE(kPlaces[g] + 4 * place_of), now = word_at(rdram, place), page_at = base + OUR_NAMES; // (addresses are where they are here)
     if (now < page_at || now >= page_at + 32 * BASES) {
         uint32_t at = now;
         if (now < base || now >= base + 0x400000) return;
@@ -781,13 +892,6 @@ static void theirs_named(uint8_t* rdram, int chr) {
     if (was[g] == 0) return;
     const int winner = winner_look(rdram, chr, g);
     int kind = winner >= 0 ? winner : look_now(chr);
-    // Two of him in one team, side by side: only the short name fits ("DK DK WINS!"). Who won: halves from +8 (MP2: +12) on.
-    if (kind && strlen(shout(kind)) > strlen(kNames[chr])) for (int k = 0; k < 8; k++) {
-        const uint32_t who = THERE(g ? 0x800F9570 + k * 0x74 : 0x800ED740 + k * 0x68);
-        const uint32_t first = who + (g ? 12 : 8);
-        if (g == 0 && BYTE(who) == 4) continue; // (MP1's for one winner has him in both; a team's is 15)
-        if (BYTE(who + 1) && colour_at(rdram, first) == chr && colour_at(rdram, first + 2) == chr) kind = 0;
-    }
     const int written = kind || (g == 1 && was[g] == base + kUltimates[chr] && kUltimates[chr]); // (there the plain name may be gone too)
     const uint32_t mine = written ? page_at + 32 * chr : was[g];
     if (written) {
@@ -828,18 +932,20 @@ static void team_named(uint8_t* rdram, uint32_t room) {
         if (getenv("MOD_COINS") && colour_at(rdram, message + 4) < 3) fprintf(stderr, LOG "team named: kind %d frame %d, %d %d (%d) for %d names\n", BYTE(message), colour_at(rdram, message + 4), colour_at(rdram, words), colour_at(rdram, words + 2), n > 2 ? colour_at(rdram, words + 4) : -1, n); // (tests)
         if (colour_at(rdram, message + 4)) continue; // (its letters are made)
         for (int chr = 0, spare = 0; chr < BASES; chr++) {
-            int at[4], look[4], these = 0, won = 0, alike = 1, letters = 0, all = 0;
-            for (int i = 0; i < n; i++) if (colour_at(rdram, words + 2 * i) == chr) at[these++] = i;
+            int at[4], look[4], these = 0, won = 0, alike = 1, all = 0;
+            const int word_of = g == 0 && chr > DONKEY_KONG ? chr - 5 : chr; // (MP1 has no number for Waluigi and Daisy: Luigi's and Peach's)
+            if (word_of != chr && plays(word_of)) continue;
+            for (int i = 0; i < n; i++) if (colour_at(rdram, words + 2 * i) == word_of) at[these++] = i;
             for (int p = 0; p < 4; p++) all += (BYTE(0x800D1108 + p * 0x38 + 3) & 7) == chr;
             for (int p = 0; p < 4; p++) if ((BYTE(0x800D1108 + p * 0x38 + 3) & 7) == chr && (all == these || coins_won(rdram, p, g) > 1)) { // (all who play that character: it is them, coins or not)
                 const int l = look_of(outfit_at(chr, BYTE(0x800D1108 + p * 0x38 + 2)));
                 look[won++] = l > 0 && l < LOOKS && kind_on(l >> 3) ? l : 0;
             }
             if (these < 2 || won != these) continue;
-            for (int i = 0; i < won; i++) alike &= look[i] == look[0], letters += (int)strlen(CALLED(look[i]));
-            if (alike || (g == 0 && letters > 5 * won)) continue; // (MP1 has room for its own names, up to five letters)
+            for (int i = 0; i < won; i++) alike &= look[i] == look[0];
+            if (alike) continue;
             for (int i = 0; i < won; i++) {
-                while (spare < 6 && (spare == party_chr[0] || spare == party_chr[1] || spare == party_chr[2] || spare == party_chr[3])) spare++;
+                while (spare < 6 && (spare == party_chr[0] || spare == party_chr[1] || spare == party_chr[2] || spare == party_chr[3] || (g == 0 && spare == word_of))) spare++;
                 if (spare == 6) break;
                 const uint32_t name = g == 2 ? room + 16 * (spare % 4) : base + OUR_NAMES + 32 * spare, place = THERE_(k[g].table + 4 * spare);
                 char say[24]; const int size = sprintf(say, g ? " %s " : "%s", CALLED(look[i]));
@@ -852,11 +958,130 @@ static void team_named(uint8_t* rdram, uint32_t room) {
         }
     }
 }
+// MP1 and MP2 put the words of "X Y WON!" at fixed places, right for names of five letters: longer ones touched ("EINSTEINJESUS") or ran off the screen. So where a
+// row of words wouldn't look right, its letters are moved as soon as they are made: a gap between the words, all within the screen, and a little smaller if
+// they can't be fitted otherwise. The games only ever move the anchor the letters hang on, and set their size: what they do with the words stays as it is.
+typedef struct { uint8_t g, kind, first, words; int16_t at[2]; } Row; // (words `first` on; at: where their anchors end up, 0: where they are. MP2's three names swirl about first, and two change sides)
+static const Row kRows[] = { { 0, 4, 0, 2 }, { 0, 5, 0, 2 }, { 0, 15, 0, 2, { 88, 232 } }, { 0, 19, 0, 1, { 80 } }, { 0, 19, 1, 1, { 160 } }, { 0, 19, 2, 1, { 240 } },
+    { 1, 6, 0, 2 }, { 1, 7, 0, 2 }, { 1, 17, 0, 2, { 85, 220 } }, { 1, 21, 0, 2, { 227, 87 } }, { 1, 21, 2, 1, { 155 } }, { 1, 22, 0, 2, { 80, 230 } }, { 1, 22, 2, 2, { 80, 230 } } };
+enum { LETTERS = 16, LEFT = 9, RIGHT = 311, GAP = 22, CLOSE = 18, LETTER = 22 };
+static float float_at(uint8_t* rdram, uint32_t a) { const uint32_t v = word_at(rdram, a); float f; memcpy(&f, &v, 4); return f; }
+static void float_put(uint8_t* rdram, uint32_t a, float f) { uint32_t v; memcpy(&v, &f, 4); for (int b = 0; b < 4; b++) BYTE(a + b) = (uint8_t)(v >> (24 - 8 * b)); }
+static uint32_t sprite_group(uint8_t* rdram, int id) { const uint32_t at = id < 0 || id > 255 ? 0 : word_at(rdram, 0x800CDD70 + 4 * id); return at >= 0x80000000 && at < 0x80800000 ? at : 0; } // (MP3's own: Ultimate has all three games' sprites there)
+static void rows_spaced(uint8_t* rdram) {
+    static struct { uint32_t letter; float x, shrunk, size[LETTERS]; } word[2][8][4];
+    const uint32_t base = *AT(uint32_t, 0x23EFFE0); const int g = *AT(int, 0x22D7300);
+    if (base < 0x80800000 || base >= 0xA0000000 || g < 0 || g > 1) return;
+    for (int m = 0; m < 8; m++) for (size_t r = 0; r < COUNT(kRows); r++) {
+        const Row* row = &kRows[r]; const uint32_t message = base + (g ? 0xF9570 + m * 0x74 : 0xED740 + m * 0x68);
+        if (row->g != g || !BYTE(message + 1) || BYTE(message) != row->kind) continue;
+        uint32_t at[2][LETTERS], groups[2]; int n[2], fresh = 0; float anchor[2], from[2], to[2], x[2][LETTERS];
+        int w = 0;
+        for (; w < row->words; w++) {
+            const int id = (int16_t)colour_at(rdram, message + (g ? 0x20 : 0x14) + 2 * (row->first + w));
+            const uint32_t group = groups[w] = sprite_group(rdram, id);
+            if (!group) break;
+            const int parts = (int16_t)colour_at(rdram, group + 10); // (the anchor, and a letter each)
+            n[w] = 0;
+            if (parts < 2 || parts > LETTERS) break;
+            for (int i = 0; i < parts; i++) { at[w][i] = word_at(rdram, group + 0x10 + 4 * i); if (at[w][i] < 0x80000000 || at[w][i] >= 0x80800000) break; n[w] = i; }
+            if (n[w] != parts - 1) break;
+            for (int i = 0; i <= n[w]; i++) x[w][i] = float_at(rdram, at[w][i] + 0x48);
+            const int k = row->first + w;
+            fresh |= word[g][m][k].letter != at[w][1] || word[g][m][k].x != x[w][1];
+            // " MARIO ": a space is narrower than a letter, and there is one at both ends or none.
+            const int spaces = n[w] > 2 && x[w][2] - x[w][1] < 15;
+            from[w] = x[w][1 + spaces]; to[w] = x[w][n[w] - spaces];
+            anchor[w] = row->at[w] ? (float)row->at[w] : x[w][0];
+        }
+        if (w < row->words) continue;
+        if (g && row->kind == 17 && colour_at(rdram, message + 12) == DONKEY_KONG) anchor[1] = 236; // (its own exception for "DK")
+        if (fresh) {
+            float mid[2], wide[2], all = 0, shrunk = 1;
+            for (w = 0; w < row->words; w++) {
+                wide[w] = to[w] - from[w] + LETTER; all += wide[w] + (w ? GAP : 0);
+                mid[w] = anchor[w] + (from[w] + to[w]) / 2;
+                if (mid[w] - wide[w] / 2 < LEFT) mid[w] = LEFT + wide[w] / 2;
+                if (mid[w] + wide[w] / 2 > RIGHT) mid[w] = RIGHT - wide[w] / 2;
+            }
+            const int l = row->at[0] > row->at[1] && row->words == 2, o = !l; // (the left one and the other)
+            if (row->words == 2 && mid[o] - wide[o] / 2 - mid[l] - wide[l] / 2 < CLOSE) {
+                if (all > RIGHT - LEFT) shrunk = (RIGHT - LEFT) / all;
+                if (row->first && word[g][m][0].shrunk < shrunk) shrunk = word[g][m][0].shrunk;
+                mid[l] = 160 - all * shrunk / 2 + wide[l] * shrunk / 2; mid[o] = 160 + all * shrunk / 2 - wide[o] * shrunk / 2;
+            } else if (g && row->first) shrunk = word[g][m][0].shrunk; // (all names of one size)
+            for (w = 0; w < row->words; w++) {
+                const int k = row->first + w; const float middle = (from[w] + to[w]) / 2;
+                const int moved = shrunk != 1 || (mid[w] - anchor[w] - middle) * (mid[w] - anchor[w] - middle) > 0.3f;
+                for (int i = 1; i <= n[w] && moved; i++) {
+                    float_put(rdram, at[w][i] + 0x48, mid[w] - anchor[w] + (x[w][i] - middle) * shrunk);
+                }
+                word[g][m][k].letter = at[w][1]; word[g][m][k].x = float_at(rdram, at[w][1] + 0x48); word[g][m][k].shrunk = shrunk;
+                memset(word[g][m][k].size, 0, sizeof word[g][m][k].size);
+                if (getenv("MOD_ROWS")) fprintf(stderr, LOG "row: game %d kind %d word %d, %d letters, anchor %.0f (now %.0f), %.0f wide, from %.0f to %.0f, size %.2f\n", g + 1, row->kind, k, n[w], anchor[w], x[w][0], wide[w] * shrunk, anchor[w] + middle, mid[w], shrunk); // (tests)
+            }
+        }
+        if (fresh) for (w = 0; w < row->words; w++) BYTE(groups[w] + 0xF) |= 1; // (something has changed: work the places out again)
+        for (w = 0; w < row->words; w++) { // (the games set the size again and again while the words come)
+            const int k = row->first + w;
+            if (word[g][m][k].shrunk == 1) continue;
+            for (int i = 1; i <= n[w]; i++) {
+                const uint32_t to_ = at[w][i] + 0x50; const float is = float_at(rdram, to_);
+                if (is == word[g][m][k].size[i - 1]) continue;
+                word[g][m][k].size[i - 1] = is * word[g][m][k].shrunk;
+                float_put(rdram, to_, is * word[g][m][k].shrunk); float_put(rdram, to_ + 4, float_at(rdram, to_ + 4) * word[g][m][k].shrunk);
+            }
+        }
+    }
+}
 __declspec(dllexport) void cl_frame(uint8_t* rdram, Registers* ctx) {
     ram = rdram; own_names = (uint32_t)ctx->r[4] + 64;
     if (installed && *AT(uint32_t, 0x23EFFE0)) for (int b = 0; b < BASES; b++) theirs_named(rdram, b);
     if (spaces_due) { spaces_due = 0; if (installed) own_spaces(rdram); }
-    if (installed) { team_named(rdram, (uint32_t)ctx->r[4]); watch_models(rdram); }
+    if (installed) { team_named(rdram, (uint32_t)ctx->r[4]); if (*AT(uint32_t, 0x23EFFE0)) rows_spaced(rdram); watch_models(rdram); }
+}
+// Online the games compare their memory every frame. The characters' mods put names into the game's text windows and large letters as addresses in their own
+// memory, and where that is goes by all mods that are installed: one more that is Off on one side, and every name after it "differed" (the game's repair then gave
+// the guest the host's address, where something else is). So right before the comparing (Ultimate's mp3_netplay_noise_mask, once a frame, offline as well) each
+// such name is copied to a place that is the same everywhere: the free room behind Ultimate's patches (they end at 0x80AE9300, the mods begin at 0x81000000).
+#define SAME_PLACE 0x80FFF000u // 16 windows x 4 names x 32 letters, then 8 messages x 64, then the 8 characters' large names x 32
+static int mods_own(uint32_t a) { return a >= 0x81000000u && a < 0x82000000u; }
+static void same_place(uint8_t* rdram, uint32_t at, uint32_t to, uint32_t room) {
+    #define U32(a) (*(uint32_t*)(rdram + ((a) & 0x1FFFFFFF)))
+    const uint32_t from = U32(at);
+    uint32_t n = 0;
+    if (!mods_own(from)) return;
+    while (n < room && BYTE(from + n)) n++;
+    if (n == 0 || n == room) return; // (no name)
+    for (uint32_t i = 0; i < room; i++) BYTE(to + i) = i < n ? BYTE(from + i) : 0;
+    U32(at) = to;
+}
+static void names_same_place(uint8_t* rdram) {
+    static uint32_t letters[8]; // the game's own names for the large letters
+    const uint32_t windows = U32(0x800CC69C);
+    if (BYTE(0x800A2150) && windows >= 0x80000000u && windows < 0x80800000u - 16 * 0x27C) for (int w = 0; w < 16; w++) for (int k = 0; k < 4; k++)
+        if (!BYTE(windows + w * 0x27C + 0xAD + k)) same_place(rdram, windows + w * 0x27C + 0xB8 + 4 * k, SAME_PLACE + (w * 4 + k) * 32, 32);
+    int shown = 0;
+    for (int m = 0; m < 8; m++) { // "ALIEN LOST!"
+        const uint32_t at = 0x800CD300 + m * 0x74;
+        if (!BYTE(at + 1)) continue;
+        shown = 1;
+        if (BYTE(at) == 24 || BYTE(at) == 25) same_place(rdram, at + 0x1C, SAME_PLACE + 0x800 + m * 64, 64);
+    }
+    // The large letters' names are read once more as the letters go, for how many there are (MIKU has one fewer than PEACH: a crash, if PEACH were back by
+    // then). So the game's own name only comes back while no message is there. Each mod puts its own in again next time.
+    for (int c = 0; c < 8; c++) {
+        const uint32_t at = 0x800A1410 + 4 * c, copy = SAME_PLACE + 0xA00 + c * 32, is = U32(at);
+        if (is >= 0x80000000u && is < 0x80800000u) letters[c] = is;
+        else if (!letters[c] || !(mods_own(is) || is == copy)) continue;
+        else if (shown) same_place(rdram, at, copy, 32);
+        else U32(at) = letters[c];
+    }
+    #undef U32
+}
+static void before_compared(uint8_t* rdram, Registers* ctx) {
+    if (installed) names_same_place(rdram);
+    before_compared_was(rdram, ctx);
 }
 // Ultimate's mpu_numbered_name(player): their name in a list of the players ("Peach Western"), or 0 where nobody shares a character. The lists of all three
 // games have it, and the width of their windows. A new character's own name instead, always: MP1's Boo gives the third name a way of its own, so names.inl
@@ -892,7 +1117,7 @@ static void turns_drawn(uint8_t* rdram) {
     for (int i = 0, pads = 0; i < 4; i++) { for (int b = 0; b < 0x38; b++) was[i][b] = rdram[(0xD1108 + 0x38 * i + b) ^ 3]; pads |= 1 << (was[i][2] & 3); if (i == 3 && pads != 15) return; }
     for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) if (was[k][2] == to[i] - '0') for (int b = 0; b < 0x38; b++) rdram[(0xD1108 + 0x38 * i + b) ^ 3] = was[k][b];
 }
-__declspec(dllexport) void cl_scene(uint8_t* rdram, Registers* ctx) { ram = rdram; turns_drawn(rdram); scene_begins((int)ctx->r[4]); }
+__declspec(dllexport) void cl_scene(uint8_t* rdram, Registers* ctx) { ram = rdram; turns_drawn(rdram); duel_seen((int)ctx->r[4]); scene_begins((int)ctx->r[4]); }
 
 // void cl_places(on): MP3's list of the players has their stand-ins' characters for a moment (on: 1), then their own again.
 __declspec(dllexport) void cl_places(uint8_t* rdram, Registers* ctx) {
@@ -974,8 +1199,6 @@ static uint32_t space_picture(uint8_t* rdram, int type, uint32_t file) {
 // Which kind each character is. A mod doesn't choose it, so nobody has to know what others chose: it is made from the mod's id. So it is the
 // same on every PC and stays the same, whatever else is there (saves and online matches have it). Two ids that come to one number: in the
 // order of the ids, the second goes to the next that is free. That is the same on every PC with these mods, in whichever order they are loaded.
-static struct Given { const Character* who; char id[64]; int kind; } given[KINDS];
-static int givens;
 static int wished(const char* id) {
     uint32_t h = 303;
     while (*id) h = (h ^ (uint8_t)*id++) * 16777619u;
@@ -993,7 +1216,10 @@ static void give_out(void) { // as one has come or gone; who has to move takes e
     static Kind was[KINDS];
     for (int k = 0; k < KINDS; k++) to[k] = k;
     memcpy(was, kinds, sizeof was);
-    for (int i = 0; i < givens; i++) {
+    // (who is on first: who is off must not push anybody to another number, or a PC without them would have other numbers)
+    for (int nth = 0; nth < 2 * givens; nth++) {
+        const int i = nth % givens;
+        if (id_off(given[i].id) != (nth >= givens)) continue;
         int k = wished(given[i].id);
         while (taken >> k & 1) k = k + 1 < KINDS ? k + 1 : FIRST_GIVEN;
         taken |= 1u << k;
@@ -1022,6 +1248,7 @@ static int add(const Character* who) {
     else if (k == ANY_KIND && givens == KINDS - FIRST_GIVEN) no = "is one character too many";
     else if (k != ANY_KIND && mods >> k & 1) no = "has the number of a character that is on already";
     for (int i = 0; k == ANY_KIND && !no && i < givens; i++) if (strcmp(given[i].id, who->mod) == 0) no = "is on already";
+    if (no && k == ANY_KIND && who->mod && givens == KINDS - FIRST_GIVEN && turned < 32) snprintf(turned_away[turned++], sizeof turned_away[0], "%s", who->mod); // (the Mods page tells it)
     if (no) { fprintf(stderr, LOG "%s %s: left out\n", who->mod ? who->mod : "a mod", no); return 0; }
     if (k == ANY_KIND) { // (in the order of the ids)
         int i = givens++;
@@ -1040,13 +1267,15 @@ static int add(const Character* who) {
         }
         faces_due |= 1u << k;
     }
-    mods |= 1u << k;
+    if (who->kind != ANY_KIND) snprintf(ids[k], sizeof ids[k], "%s", who->mod ? who->mod : "");
+    mods |= 1u << k; menu_page = NULL;
     names_made();
     fprintf(stderr, LOG "%s is number %d\n", who->mod, k);
     return 1;
 }
 static void drop(int kind) {
     if (kind < 0 || kind >= KINDS) return;
+    menu_page = NULL;
     if (installed) undone(kind);
     int i = 0;
     while (i < givens && given[i].kind != kind) i++;

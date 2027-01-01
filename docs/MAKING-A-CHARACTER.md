@@ -26,6 +26,8 @@ The character screen was tried with eleven new ones beside the game's eight.
 * Their models are known by the names of their pictures, which end in `_DEF`: in MP2 and MP3 `c000` Mario, `c001` Luigi, `c002` Peach, `c003` Yoshi, `c004` Wario, `c005` Donkey Kong,
   `c300` Waluigi, `c301` Daisy; in MP1 `ma_l_`/`mario_`, `lu_`/`luigi_`, `pe_lod`/`peach_`, `c003`, `wario_`, `donlod`/`donky`. The names of bones don't tell (Waluigi's are Luigi's).
 * **Give the pictures of a changed model new names.** The game keeps a picture by its name: with the old one, the plain character beside yours gets your colours, or you theirs.
+* **Plain colours:** give each material of yours a shade (its first colour) of exactly half its light (its second). That is how the loader (1.2.0 on) tells yours in MP1's Paddle Battle, where a
+  strong second light turns parts without a picture white.
 
 ## What a character mod needs
 
